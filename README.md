@@ -11,7 +11,7 @@ Lab computers that share one home folder can be turned into a render farm withou
 - User-level farm bring-up/shutdown (`farm-up`, `farm-down`, `farm-release`, `farm-rejoin`), no admin rights
 - Web dashboard: machines, jobs, live status, output folder picker, per-machine Identify / live screen, remove stalled machines
 - Houdini: ROP/Solaris/Husk submission, frame validation (exit code 4 on bad frames), Houdini shelf + "Farm Submit" HDA (Houdini 21/22 tested headless)
-- PDG/TOPs: headless cook of a TOP node as a farm job (`farm-tops`)
+- PDG/TOPs: pick a TOP node in the web form (or API) and cook it as a farm job on one machine (`farm-tops`)
 - Task DAG engine with dependencies, output validation, retries, reuse, restart recovery (`farm/farm_dag.py`)
 - RAM/VRAM inventory per machine; pipeline tasks are only placed on machines that fit (tested with mocks); `farm dag submit|status`; symlink-safe path checks
 - Cold database backup script `farm-backup` (written, NOT yet run)

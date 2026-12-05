@@ -510,6 +510,7 @@ def submit_tops(p):
     cmdline = _hfs_prefix(hfs, int(p.get("nice", 0))) + f"hython {FARM}/bin/farm-tops cook {shlex.quote(hip)} {shlex.quote(node)}" + (" --clean" if p.get("clean") else "")
     args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % cmdline, "-frames", "1", "-chunksize", "1",
             "-priority", str(int(p.get("priority", 50))), "-name", name] + _whitelist(hfs)
+    if p.get("suspended"): args += ["-initialstatus", "Suspended"]
     out = dl(*args); m = re.search(r"JobID=(\w+)", out)
     if not m: return {"error": out[-400:]}
     meta = load_meta(); meta[m.group(1)] = {"scene": hip, "rop": "tops:" + node, "f1": 1, "f2": 1, "step": 1, "ts": time.time()}; save_meta(meta)
