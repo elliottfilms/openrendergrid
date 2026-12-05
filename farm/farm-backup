@@ -1,0 +1,21 @@
+#!/bin/bash
+# Cold backup of the farm database (no mongodump on these machines, and copying a live DB is unsafe).
+#   farm-backup            -> refuses while tasks are rendering; otherwise stops mongod, copies, restarts it
+#   farm-backup --force    -> do it even if tasks are rendering (they are retried by the farm afterwards)
+# Backups go to ~/.farm/backups/db-<timestamp>; only the 3 newest farm-made backups are kept. Run on the DB host.
+set -u
+D=$HOME/.farm; DB=/var/tmp/$USER-deadline-db; B=$D/backups; ME=$(hostname -s)
+[ "$ME" = "$(cat $D/dbhost 2>/dev/null || echo $ME)" ] || { echo "run this on the database host ($(cat $D/dbhost))"; exit 1; }
+[ -d "$DB" ] || { echo "no database folder at $DB"; exit 1; }
+if [ "${1:-}" != "--force" ] && "$D/bin/farm" list 2>/dev/null | grep -q Rendering; then echo "tasks are rendering - wait, or use --force"; exit 1; fi
+need=$(du -sk "$DB" | cut -f1); free=$(df -k --output=avail "$HOME" | tail -1)
+[ "$free" -gt $((need * 2)) ] || { echo "not enough free space in your home (need ~$((need*2/1024)) MB)"; exit 1; }
+ts=$(date +%Y%m%d-%H%M%S); dest="$B/db-$ts"; mkdir -p "$B"
+echo "stopping database, copying $((need/1024)) MB to $dest ..."
+"$D/bin/farm-svc" stop mongod >/dev/null 2>&1; sleep 4
+ok=0; cp -a "$DB" "$dest.partial" && [ "$(du -sk "$dest.partial" | cut -f1)" -ge $((need - 1024)) ] && mv "$dest.partial" "$dest" && ok=1
+"$D/bin/farm-svc" start mongod >/dev/null 2>&1
+[ $ok = 1 ] || { echo "BACKUP FAILED (database restarted; nothing was removed)"; rm -rf "$dest.partial"; exit 1; }
+ls -d "$B"/db-[0-9]*-[0-9]* 2>/dev/null | sort | head -n -3 | while read old; do rm -rf -- "$old"; done   # only our own db-<timestamp> folders
+echo "backup ok: $dest"
+echo "restore: farm-svc stop mongod; mv $DB $DB.old; cp -a $dest $DB; farm-svc start mongod"

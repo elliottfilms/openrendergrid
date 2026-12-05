@@ -188,7 +188,7 @@ def poll_once():
                       "cells": cells, "meta": meta.get(i, {})})
     for w in workers:
         h = hosts.get(w["name"], {})
-        w.update(licensed=LIC.get(w["name"]), cores=h.get("cores", ""), gpu=h.get("gpu", ""), load=h.get("load", ""), live=w["name"] in hosts,
+        w.update(licensed=LIC.get(w["name"]), cores=h.get("cores", ""), gpu=h.get("gpu", ""), ram_gb=h.get("ram_gb", ""), vram_mb=h.get("vram_mb", ""), load=h.get("load", ""), live=w["name"] in hosts,
                  rendering=rendering.get(w["name"], []), locked=is_locked(w["name"]))
         w["share"] = split_total.get(w["name"], {})
     for n, h in hosts.items():
@@ -366,7 +366,7 @@ def preflight(usd):
 
 
 def usd_info(usd):
-    if not usd.startswith(HOME + "/") or not os.path.isfile(usd) or not usd.lower().endswith(USD_EXT):
+    if not under_home(usd) or not os.path.isfile(usd) or not usd.lower().endswith(USD_EXT):
         return {"error": "Choose a .usd/.usda/.usdc file inside your home folder."}
     d = preflight(usd)
     if d.get("fatal"): return {"error": d["fatal"]}
@@ -385,8 +385,8 @@ def submit_usd(p):
     pri, nice = int(p.get("priority", 50)), int(p.get("nice", 0))
     hfs = p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
     if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
-    if not (usd.startswith(HOME + "/") and os.path.isfile(usd)): return {"error": "USD must be a file inside your home folder."}
-    if not (out.startswith(HOME + "/") and "$F" in out): return {"error": "Output must be inside your home folder and contain $F4 (e.g. render/shot.$F4.exr)."}
+    if not (under_home(usd) and os.path.isfile(usd)): return {"error": "USD must be a file inside your home folder."}
+    if not (under_home(out) and "$F" in out): return {"error": "Output must be inside your home folder and contain $F4 (e.g. render/shot.$F4.exr)."}
     pf = None if p.get("skipPreflight") else preflight(usd)
     if pf is not None:
         if pf.get("fatal"): return {"error": "Pre-flight: " + pf["fatal"]}
@@ -430,7 +430,7 @@ def submit(p):
     sc, rop = p["scene"], p["rop"]
     f1, f2, step, chunk = int(p["f1"]), int(p["f2"]), int(p.get("step", 1)), int(p.get("chunk", 1))
     pri, nice, hfs = int(p.get("priority", 50)), int(p.get("nice", 0)), p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
-    if not os.path.isfile(sc) or not sc.startswith(HOME + "/"): return {"error": "Scene must be a file inside your home folder."}
+    if not os.path.isfile(sc) or not under_home(sc): return {"error": "Scene must be a file inside your home folder."}
     if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
     if not rop.startswith("/"): return {"error": "Render node must look like /out/karma1"}
     name = p.get("name") or os.path.splitext(os.path.basename(sc))[0]
@@ -490,7 +490,7 @@ def _whitelist(hfs):
 
 
 def tops_info(hip):
-    if not (hip.startswith(HOME + "/") and os.path.isfile(hip)): return {"error": "Choose a .hip file inside your home folder."}
+    if not (under_home(hip) and os.path.isfile(hip)): return {"error": "Choose a .hip file inside your home folder."}
     hfs = (hfs_versions() or ["hfs22.0.466"])[0]
     cmd = f"cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && hython {FARM}/bin/farm-tops inspect {shlex.quote(hip)}"
     r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=240)
@@ -502,7 +502,7 @@ def tops_info(hip):
 def submit_tops(p):
     """One farm task cooks a whole TOP network on one machine (PDG schedules its work items across that machine's cores)."""
     hip, node = p["scene"], p["node"]
-    if not (hip.startswith(HOME + "/") and os.path.isfile(hip)): return {"error": "Scene must be a file inside your home folder."}
+    if not (under_home(hip) and os.path.isfile(hip)): return {"error": "Scene must be a file inside your home folder."}
     if not re.fullmatch(r"/[\w/]+", node): return {"error": "TOP node must look like /obj/topnet1/ropfetch1"}
     hfs = p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
     if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
@@ -516,6 +516,17 @@ def submit_tops(p):
     return {"id": m.group(1)}
 
 
+def machine_specs():
+    """Live machines as the scheduler's placement dicts (cores / RAM / GPU / VRAM / installed Houdini versions)."""
+    hf = hfs_hosts(); out = {}
+    for w in STATE.get("workers", []):
+        if not w.get("live"): continue
+        num = lambda v, d=0: float(v) if str(v).replace(".", "", 1).isdigit() else d
+        out[w["name"]] = {"cores": int(num(w.get("cores"), 1e9)), "ram_gb": num(w.get("ram_gb"), 1e9), "gpu": int(num(w.get("gpu"))),
+                          "vram_gb": num(w.get("vram_mb")) / 1024, "software": [v for v, hs in hf.items() if w["name"] in hs]}
+    return out
+
+
 def submit_dag(p):
     """p = {name, tasks:[...]} - see bin/farm_dag.py. Every task becomes a Deadline job that waits for its dependencies."""
     sys.path.insert(0, f"{FARM}/bin")
@@ -525,16 +536,26 @@ def submit_dag(p):
     except farm_dag.DagError as e: return {"error": str(e)}
     for t in dag.tasks.values():
         for f in t.outputs + t.inputs:
-            if not f.startswith(HOME + "/") or ".." in f: return {"error": f"{t.id}: files must be inside your home folder ({f})"}
+            if not under_home(f) or ".." in f: return {"error": f"{t.id}: files must be inside your home folder ({f})"}
     os.makedirs(f"{FARM}/dags", exist_ok=True)
     dag.reuse_completed()
+
+    specs = machine_specs()
+    if specs:                      # refuse tasks no live machine can run (e.g. 24 GB VRAM on 16 GB cards) instead of queueing forever
+        for t in dag.tasks.values():
+            if not any(farm_dag.Dag.fits(t, m)[0] for m in specs.values()):
+                why = sorted({farm_dag.Dag.fits(t, m)[1] for m in specs.values()})
+                return {"error": f"Task {t.id} cannot run on any online machine: " + "; ".join(why)}
 
     def sub(t, deps):
         hfs = t.software or sorted(hfs_hosts(), reverse=True)[0]
         if not re.fullmatch(r"hfs[\d.]+", hfs): raise ValueError("bad software")
         cmd = _hfs_prefix(hfs) + t.command
         a = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % cmd, "-frames", t.frames or "1",
-             "-chunksize", str(max(1, t.chunk)), "-name", f"{name}: {t.name}", "-priority", str(int(p.get("priority", 50)))] + _whitelist(hfs)
+             "-chunksize", str(max(1, t.chunk)), "-name", f"{name}: {t.name}", "-priority", str(int(p.get("priority", 50)))]
+        fit = sorted(n for n, m in specs.items() if farm_dag.Dag.fits(t, m)[0]) if specs else []
+        if fit and len(fit) < len(specs): a += ["-prop", "Whitelist=" + ",".join(fit)]
+        elif not fit: a += _whitelist(hfs)
         if deps: a += ["-prop", "JobDependencies=" + ",".join(deps)]
         out = dl(*a); m = re.search(r"JobID=(\w+)", out)
         if not m: raise RuntimeError(out[-300:])
@@ -542,6 +563,30 @@ def submit_dag(p):
     try: ids = farm_dag.submit_to_deadline(dag, sub)
     except Exception as e: return {"error": str(e), "partial": {i: t.job_id for i, t in dag.tasks.items() if t.job_id}}
     return {"ok": True, "jobs": ids, "file": dag.path, "levels": dag.levels()}
+
+
+def dag_status(name=None):
+    """Sync saved pipelines with Deadline: a task is 'done' only if its job completed AND its output files validate."""
+    sys.path.insert(0, f"{FARM}/bin"); import farm_dag
+    files = sorted(glob.glob(f"{FARM}/dags/*.json"))
+    if name:
+        files = [f for f in files if os.path.basename(f).startswith(os.path.basename(name))]
+        if not files: return {"error": "no such pipeline"}
+    jobs = {j["id"]: j for j in STATE.get("jobs", [])}
+    out = []
+    for f in files[-20:]:
+        try: dag = farm_dag.Dag.load(f)
+        except Exception as e: out.append({"file": os.path.basename(f), "error": str(e)}); continue
+        for t in dag.tasks.values():
+            j = jobs.get(t.job_id)
+            if not j or t.state in farm_dag.OK + ("failed", "blocked"): continue
+            if j["status"] == "Completed": dag.mark(t.id, "done")
+            elif j["status"] == "Failed": dag.mark(t.id, "failed", "farm job failed")
+            elif j["status"] == "Rendering": t.state = "running"
+        dag.save()
+        out.append({"file": os.path.basename(f), "finished": dag.finished(), "succeeded": dag.succeeded(),
+                    "tasks": [{"id": t.id, "state": t.state, "job": t.job_id, "deps": t.deps, "error": t.error} for t in dag.tasks.values()]})
+    return {"pipelines": out}
 
 
 # ------------------------------------------------------------------ job logs
@@ -567,8 +612,11 @@ def joblog(jid, index=-1, tail=300, errors=False):
 
 # ------------------------------------------------------------------ outputs / files
 def under_home(path):
+    """True only if the canonical path (symlinks resolved, '..' collapsed) is inside the home folder.
+    A link in your home pointing at /etc or another user's folder is therefore rejected."""
+    if not isinstance(path, str) or not path.startswith("/") or "\0" in path: return False
     rp = os.path.realpath(path)
-    return rp == HOME or rp.startswith(HOME + "/")
+    return any(rp == h or rp.startswith(h + "/") for h in {HOME, os.path.realpath(HOME)})
 
 
 def outputs(jid):
@@ -736,6 +784,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/browse": return self.send(200, browse(q.get("path"), q.get("exts", ""), q.get("hidden") == "1"))
         if u.path == "/api/existing": return self.send(200, existing(q.get("dir", ""), q.get("name", "")))
         if u.path == "/api/joblog": return self.send(200, joblog(q.get("id", ""), q.get("n", -1), q.get("tail", 300), q.get("errors") == "1"))
+        if u.path == "/api/dag/status": return self.send(200, dag_status(q.get("name")))
         if u.path == "/api/outputs": return self.send(200, outputs(q.get("job", "")))
         if u.path == "/api/thumb":
             t = thumb(q.get("path", ""))
@@ -767,6 +816,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/stats/clear": return self.send(200, clear_stats())
             if path == "/api/tops-info": return self.send(200, tops_info(p.get("scene", "")))
             if path == "/api/submit-tops": return self.send(200, submit_tops(p))
+            if path == "/api/dag/status": return self.send(200, dag_status(p.get("name")))
             if path == "/api/dag/submit": return self.send(200, submit_dag(p))
             if path == "/api/workers/remove":
                 names = p.get("names", [])

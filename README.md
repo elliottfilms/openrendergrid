@@ -13,12 +13,14 @@ Lab computers that share one home folder can be turned into a render farm withou
 - Houdini: ROP/Solaris/Husk submission, frame validation (exit code 4 on bad frames), Houdini shelf + "Farm Submit" HDA (Houdini 21/22 tested headless)
 - PDG/TOPs: headless cook of a TOP node as a farm job (`farm-tops`)
 - Task DAG engine with dependencies, output validation, retries, reuse, restart recovery (`farm/farm_dag.py`)
+- RAM/VRAM inventory per machine; pipeline tasks are only placed on machines that fit (tested with mocks); `farm dag submit|status`; symlink-safe path checks
+- Cold database backup script `farm-backup` (written, NOT yet run)
 - Qt lock-screen overlay (deterrent only, not OS security)
 - Opt-in idle guard and webhook notifications; `farm` command line client
-- 58 unit tests (`python3 -m unittest discover -s tests`)
+- 61 unit tests (`python3 -m unittest discover -s tests`)
 
 ## Planned (NOT implemented)
-GitHub-release updater with signed releases and rollback · Windows support · authenticated multi-user mode · GPU/VRAM inventory and AI/CUDA job types · spatial simulation splitting · Nuke/Blender integrations · database backup tooling · formal data-protection test suite.
+GitHub-release updater with signed releases and rollback · Windows support · authenticated multi-user mode · AI/CUDA job types · spatial simulation splitting · Nuke/Blender integrations · database backup tooling · formal data-protection test suite.
 
 ## Architecture (today)
 Deadline 10 (repository on shared storage) + MongoDB on one host + a Python `ThreadingHTTPServer` dashboard (`farm/farm-ui`, `dashboard/index.html`) + per-machine systemd *user* services. Houdini pieces live in `integrations/houdini`. **Single point of failure:** the database/dashboard host.

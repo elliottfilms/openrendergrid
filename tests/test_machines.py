@@ -57,3 +57,43 @@ class Machines(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PathSafety(unittest.TestCase):
+    def test_symlink_and_traversal_rejected(self):
+        d = tempfile.mkdtemp(dir=ui.HOME); self.addCleanup(shutil.rmtree, d, True)
+        os.symlink("/etc", d + "/escape")
+        self.assertFalse(ui.under_home(d + "/escape/passwd"))           # symlink out of home
+        self.assertFalse(ui.under_home(d + "/../../../etc/passwd"))     # traversal
+        self.assertFalse(ui.under_home("relative/path")); self.assertFalse(ui.under_home("/etc/passwd")); self.assertFalse(ui.under_home("/x\0y"))
+        self.assertTrue(ui.under_home(d + "/new/file.exr"))             # not-yet-existing output inside home is fine
+        ui.dl = lambda *a: "JobID=" + "c" * 24
+        self.assertIn("error", ui.submit_dag({"tasks": [{"id": "a", "command": "x", "outputs": [d + "/escape/out.bgeo"]}]}))
+
+
+class Placement(unittest.TestCase):
+    def test_vram_requirement_enforced_and_whitelisted(self):
+        calls = []
+        ui.dl = lambda *a: (calls.append(a), "JobID=" + "d" * 24)[1]
+        ui.hfs_hosts = lambda: {"hfs22.0.466": ["big", "small"]}
+        ui.STATE["workers"] = [{"name": "big", "live": True, "cores": "16", "ram_gb": "64", "gpu": "1", "vram_mb": "24576"},
+                               {"name": "small", "live": True, "cores": "8", "ram_gb": "32", "gpu": "1", "vram_mb": "8192"}]
+        tmp = tempfile.mkdtemp(); ui.FARM = tmp; self.addCleanup(shutil.rmtree, tmp, True)
+        r = ui.submit_dag({"tasks": [{"id": "ai", "command": "true", "gpu": 1, "vram_gb": 24, "software": "hfs22.0.466"}]})
+        self.assertTrue(r["ok"]); self.assertIn("Whitelist=big", calls[-1])
+        r = ui.submit_dag({"tasks": [{"id": "huge", "command": "true", "gpu": 1, "vram_gb": 48}]})
+        self.assertIn("cannot run", r["error"])
+
+
+class DagStatus(unittest.TestCase):
+    def test_done_only_when_outputs_exist(self):
+        sys.path.insert(0, BIN); import farm_dag
+        tmp = tempfile.mkdtemp(); ui.FARM = tmp; os.makedirs(tmp + "/dags"); self.addCleanup(shutil.rmtree, tmp, True)
+        out = tmp + "/a.out"
+        dag = farm_dag.Dag([{"id": "a", "command": "x", "outputs": [out], "job_id": "J1", "retries": 0}], path=tmp + "/dags/p-1.json"); dag.save()
+        ui.STATE["jobs"] = [{"id": "J1", "status": "Completed"}]
+        r = ui.dag_status()["pipelines"][0]
+        self.assertEqual(r["tasks"][0]["state"], "failed")            # farm says completed but no output file
+        dag = farm_dag.Dag([{"id": "a", "command": "x", "outputs": [out], "job_id": "J1"}], path=tmp + "/dags/p-1.json"); dag.save()
+        open(out, "w").write("data")
+        self.assertTrue(ui.dag_status("p-1")["pipelines"][0]["succeeded"])

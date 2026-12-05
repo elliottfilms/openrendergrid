@@ -7,7 +7,9 @@ trap 'rm -f "$F" "$P"' EXIT
 while true; do
   st=$(loginctl show-user "$USER" -p State --value 2>/dev/null)
   case "$st" in active|online|"") ;; *) exit 0;; esac
-  printf '%s %s cores=%s gpu=%s load=%s\n' "$H" "$(date +%s)" "$(nproc)" \
-    "$(nvidia-smi -L 2>/dev/null | wc -l)" "$(cut -d' ' -f1 /proc/loadavg)" > "$F.tmp" && mv "$F.tmp" "$F"
+  vram=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1)
+  printf '%s %s cores=%s gpu=%s load=%s ram_gb=%s vram_mb=%s\n' "$H" "$(date +%s)" "$(nproc)" \
+    "$(nvidia-smi -L 2>/dev/null | wc -l)" "$(cut -d' ' -f1 /proc/loadavg)" \
+    "$(awk '/MemTotal/{printf "%d", $2/1048576}' /proc/meminfo)" "${vram:-0}" > "$F.tmp" && mv "$F.tmp" "$F"
   sleep 30
 done

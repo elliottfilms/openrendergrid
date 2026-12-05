@@ -47,6 +47,7 @@ def main(argv=None, out=print):
     for name in ("pause", "resume", "requeue"):
         p = sub.add_parser(name, help=f"{name} jobs"); p.add_argument("jobs", nargs="+")
     p = sub.add_parser("cancel", help="delete jobs (asks unless --yes)"); p.add_argument("jobs", nargs="+"); p.add_argument("--yes", action="store_true")
+    p = sub.add_parser("dag", help="staged pipelines: dag submit file.json | dag status [name]"); p.add_argument("action", choices=["submit", "status"]); p.add_argument("arg", nargs="?")
     p = sub.add_parser("logs", help="tail a job's log"); p.add_argument("job"); p.add_argument("-n", type=int, default=100); p.add_argument("--errors", action="store_true")
     a = ap.parse_args(argv)
 
@@ -55,6 +56,20 @@ def main(argv=None, out=print):
 
     if a.cmd == "status":
         s = call("GET", "/api/state"); return fail(s["error"]) if "error" in s else (out(fmt_status(s)) or 0)
+    if a.cmd == "dag":
+        if a.action == "submit":
+            if not a.arg: return fail("give a pipeline JSON file")
+            try: body = json.load(open(a.arg))
+            except (OSError, ValueError) as e: return fail(f"cannot read {a.arg}: {e}")
+            r = call("POST", "/api/dag/submit", body)
+            if "error" in r: return fail(r["error"])
+            out("submitted " + ", ".join(f"{k}={v[:8]}" for k, v in r["jobs"].items())); return 0
+        r = call("GET", "/api/dag/status" + (f"?name={urllib.parse.quote(a.arg)}" if a.arg else ""))
+        if "error" in r: return fail(r["error"])
+        for pl in r["pipelines"]:
+            out(f"{pl['file']}: " + ("FAILED/BLOCKED" if pl.get("finished") and not pl.get("succeeded") else "done" if pl.get("succeeded") else "running"))
+            for t in pl.get("tasks", []): out(f"  {t['id']:<14}{t['state']:<10}{t['error']}")
+        return 0
     s = call("GET", "/api/state")
     if "error" in s: return fail(s["error"])
     if a.cmd == "list": out(fmt_jobs(s["jobs"])); return 0

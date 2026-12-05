@@ -1,5 +1,5 @@
 import os, sys, tempfile, unittest
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "farm"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "farm"))
 import farm_dag as D
 
 
