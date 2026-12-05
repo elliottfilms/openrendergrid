@@ -1,0 +1,86 @@
+# Run under hython: farm-preflight <usd-file> [shared-root]
+# Walks the whole USD layer stack + every asset path, and prints one line:  JSON{...}
+import sys, os, json
+from pxr import Usd, UsdRender, Sdf, UsdShade, Ar
+
+usd = sys.argv[1]
+root = os.path.realpath(sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser("~"))
+res = {"file": usd, "layers": [], "assets": [], "missing": [], "unreachable": [], "errors": []}
+try:
+    st = Usd.Stage.Open(usd)
+except Exception as e:
+    print("JSON" + json.dumps({"fatal": str(e)})); sys.exit(0)
+if not st:
+    print("JSON" + json.dumps({"fatal": "USD could not be opened"})); sys.exit(0)
+
+res["range"] = [st.GetStartTimeCode(), st.GetEndTimeCode()]
+res["fps"] = st.GetTimeCodesPerSecond()
+sp = st.GetMetadata("renderSettingsPrimPath") or ""
+res["settingsPrim"] = sp
+prods = []
+for p in st.Traverse() if False else st.TraverseAll():
+    if p.IsA(UsdRender.Product):
+        n = UsdRender.Product(p).GetProductNameAttr().Get()
+        prods.append({"prim": str(p.GetPath()), "name": str(n) if n else ""})
+res["products"] = prods
+res["cameras"] = [str(p.GetPath()) for p in st.TraverseAll() if p.GetTypeName() == "Camera"]
+
+def reachable(path):
+    rp = os.path.realpath(path)
+    return rp == root or rp.startswith(root + os.sep) or rp.startswith("/opt/") or rp.startswith("/usr/")
+
+def check(asset, layer):
+    ap = asset.path if hasattr(asset, "path") else str(asset)
+    if not ap: return
+    if "<UDIM>" in ap or "%" in ap:   # tiled textures: check the folder exists
+        resolved = os.path.dirname(Sdf.ComputeAssetPathRelativeToLayer(layer, ap) or ap)
+        ok = os.path.isdir(resolved)
+    else:
+        resolved = Sdf.ComputeAssetPathRelativeToLayer(layer, ap) if layer else ap
+        try: resolved = str(Ar.GetResolver().Resolve(resolved) or resolved)
+        except Exception: pass
+        ok = os.path.exists(resolved)
+    rec = {"path": ap, "resolved": resolved, "layer": layer.identifier if layer else "", "exists": ok}
+    res["assets"].append(rec)
+    if not ok: res["missing"].append(rec)
+    elif not reachable(resolved): res["unreachable"].append(rec)
+
+seen = set()
+for layer in st.GetUsedLayers():
+    if layer.anonymous: continue
+    real = layer.realPath
+    res["layers"].append({"id": layer.identifier, "real": real, "exists": os.path.exists(real), "reachable": reachable(real) if os.path.exists(real) else False})
+    if real and not os.path.exists(real): res["missing"].append({"path": layer.identifier, "resolved": real, "layer": "", "exists": False})
+    elif real and not reachable(real): res["unreachable"].append({"path": layer.identifier, "resolved": real, "layer": "", "exists": True})
+    def on_path(path):
+        if not path.IsPropertyPath(): return
+        spec = layer.GetAttributeAtPath(path)
+        if spec is None: return
+        vals = []
+        d = spec.default
+        if d is not None: vals.append(d)
+        try:
+            for t in layer.ListTimeSamplesForPath(path): vals.append(layer.QueryTimeSample(path, t))
+        except Exception: pass
+        for v in vals:
+            if isinstance(v, Sdf.AssetPath): check(v, layer)
+            elif hasattr(v, "__iter__") and not isinstance(v, (str, bytes)):
+                try:
+                    for x in v:
+                        if isinstance(x, Sdf.AssetPath): check(x, layer)
+                except TypeError: pass
+    try:
+        layer.Traverse(Sdf.Path.absoluteRootPath, on_path)
+    except Exception as e:
+        res["errors"].append(str(e))
+
+# de-duplicate
+def dedup(lst):
+    out, s = [], set()
+    for r in lst:
+        k = (r["path"], r["resolved"])
+        if k not in s: s.add(k); out.append(r)
+    return out
+res["assets"], res["missing"], res["unreachable"] = dedup(res["assets"]), dedup(res["missing"]), dedup(res["unreachable"])
+res["ok"] = not res["missing"] and not res["unreachable"]
+print("JSON" + json.dumps(res))

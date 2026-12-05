@@ -1,0 +1,792 @@
+#!/usr/bin/python3
+"""Farm UI backend: serves ~/.farm/ui/index.html and a small JSON API on http://127.0.0.1:8765
+Everything talks to Deadline through deadlinecommand; state is polled in the background."""
+import os, re, sys, json, glob, time, shlex, shutil, hashlib, socket, subprocess, threading, urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+HOME = os.path.expanduser("~")
+FARM = f"{HOME}/.farm"
+PORT = int(os.environ.get("FARM_UI_PORT", "8765"))
+ME = socket.gethostname().split(".")[0]
+os.environ.update({
+    "DEADLINE_CONFIG_FILE": f"{HOME}/Thinkbox/Deadline10/deadline.ini",
+    "DEADLINE_LOG_PATH": f"{HOME}/Thinkbox/Deadline10/logs",
+    "DEADLINE_LOCAL_USER_PATH": f"{HOME}/Thinkbox/Deadline10/local",
+    "DEADLINE_SYSTEM_PATH": f"{HOME}/Thinkbox/Deadline10/system",
+    "DEADLINE_ROAMING_USER_PATH": f"{HOME}/Thinkbox/Deadline10/roaming",
+    "SSH_AUTH_SOCK": os.environ.get("SSH_AUTH_SOCK", f"/run/user/{os.getuid()}/keyring/ssh"),
+})
+DL = f"{HOME}/Thinkbox/Deadline10/bin/deadlinecommand"
+POOL = ThreadPoolExecutor(8)
+META_PATH = f"{FARM}/jobmeta.json"
+STATE_PATH = f"{FARM}/state.json"
+META_LOCK = threading.Lock()
+
+
+def dl(*args, timeout=60):
+    try:
+        r = subprocess.run([DL, *args], capture_output=True, text=True, timeout=timeout, cwd="/tmp")
+        return r.stdout
+    except Exception as e:  # noqa
+        return f"ERROR: {e}"
+
+
+def kv(text):
+    d = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            d.setdefault(k.strip(), v.strip())
+    return d
+
+
+def blocks(text):
+    return [kv(b) for b in re.split(r"\n\s*\n", text) if "=" in b]
+
+
+HFS_BY_HOST, LIC = {}, {}
+
+
+def hfs_versions():
+    """Versions installed on THIS machine (used for local hython)."""
+    return _local_hfs()
+
+
+def hfs_hosts():
+    """{version: [machines that have it]} across every online machine."""
+    m = {v: [ME] for v in _local_hfs()}
+    for h, vs in HFS_BY_HOST.items():
+        for v in vs:
+            if h not in m.setdefault(v, []): m[v].append(h)
+    return m
+
+
+def _local_hfs():
+    return sorted((os.path.basename(p) for p in glob.glob("/opt/hfs*") if os.path.exists(p + "/bin/hrender")), reverse=True)
+
+
+def secs(t):
+    m = re.match(r"(?:(\d+)\.)?(\d+):(\d+):([\d.]+)", t or "")
+    if not m: return 0.0
+    d, h, mi, s = m.groups(); return (int(d or 0) * 24 + int(h)) * 3600 + int(mi) * 60 + float(s)
+
+
+def frames_in(fs):
+    n = 0
+    for part in (fs or "").split(","):
+        m = re.match(r"\s*(-?\d+)(?:-(-?\d+))?", part)
+        if m: n += (int(m.group(2)) - int(m.group(1)) + 1) if m.group(2) else 1
+    return n
+
+
+def load_meta():
+    try:
+        return json.load(open(META_PATH))
+    except Exception:
+        return {}
+
+
+def save_meta(m):
+    with META_LOCK:
+        tmp = META_PATH + ".tmp"; json.dump(m, open(tmp, "w")); os.replace(tmp, META_PATH)
+
+
+# ------------------------------------------------------------------ polling
+STATE = {"ts": 0, "workers": [], "jobs": [], "split": {}, "farm": "starting", "hfs": hfs_versions()}
+JOB_CACHE, TASK_CACHE = {}, {}
+
+
+def worker_info(name):
+    st = dl("-GetSlaveInfo", name, "SlaveState").strip().splitlines()
+    ip = dl("-GetSlaveInfo", name, "IPAddress").strip().splitlines()
+    return {"name": name, "state": (st[-1] if st else "Unknown"), "ip": (ip[-1] if ip else "")}
+
+
+CLEARED = f"{FARM}/stats_cleared.json"
+
+
+def load_cleared():
+    try: return json.load(open(CLEARED)).get("ids", [])
+    except Exception: return []
+
+
+def clear_stats():
+    ids = [j["id"] for j in STATE.get("jobs", [])]
+    json.dump({"ids": ids, "ts": time.time()}, open(CLEARED, "w"))
+    return {"ok": True, "cleared": len(ids)}
+
+
+def poll_once():
+    hosts = {}
+    try:
+        out = subprocess.run([f"{FARM}/bin/farm-hosts"], capture_output=True, text=True, timeout=10).stdout
+        for l in out.splitlines():
+            p = l.split()
+            if p:
+                hosts[p[0]] = dict(x.split("=", 1) for x in p[1:] if "=" in x)
+    except Exception:
+        pass
+    names = [n for n in dl("-GetSlaveNames").split() if re.fullmatch(r"[\w.-]+", n)]
+    if not names and not hosts:
+        STATE.update(farm="down", ts=time.time()); return
+    workers = list(POOL.map(worker_info, names))
+    ids = [i for i in dl("-GetJobIds").split() if re.fullmatch(r"[0-9a-f]{24}", i)][-25:]
+
+    def jinfo(i):
+        c = JOB_CACHE.get(i)
+        if c and c.get("Status") in ("Completed", "Failed") and c.get("_final"):
+            return c
+        j = kv(dl("-GetJob", i)); j["_final"] = j.get("Status") in ("Completed", "Failed") and j.get("RenderingChunks", "0") == "0"
+        JOB_CACHE[i] = j; return j
+    jobs = list(POOL.map(jinfo, ids))
+
+    def tinfo(j):
+        i = j.get("JobId")
+        if not i: return []
+        if i in TASK_CACHE and j.get("_final"): return TASK_CACHE[i]
+        ts = blocks(dl("-GetJobTasks", i)); TASK_CACHE[i] = ts; return ts
+    tasks = dict(zip(ids, POOL.map(tinfo, jobs)))
+
+    meta = load_meta()
+    cleared = set(load_cleared())
+    split_total, split_jobs, rendering = {}, {}, {}
+    jlist = []
+    for j in reversed(jobs):
+        i = j.get("JobId")
+        if not i: continue
+        ts = tasks.get(i, [])
+        sj = split_jobs.setdefault(i, {})
+        cells = []
+        for t in ts:
+            w, stt = t.get("SlaveName", ""), t.get("Status", "")
+            fr = t.get("FrameString", "")
+            cells.append({"f": fr, "w": w, "s": stt})
+            if w and stt in ("Completed", "Rendering"):
+                for tgt in ((sj,) if i in cleared else (sj, split_total)):
+                    e = tgt.setdefault(w, {"done": 0, "frames": 0, "rendering": 0, "time": 0.0})
+                    if stt == "Completed":
+                        e["done"] += 1; e["frames"] += frames_in(fr); e["time"] += secs(t.get("RenderTime"))
+                    else:
+                        e["rendering"] += 1
+            if stt == "Rendering" and w:
+                pk = meta.get(i, {}).get("pkey"); prog = t.get("Progress", "")
+                if pk:
+                    try:
+                        start = re.match(r"-?\d+", fr).group(0)
+                        pj = json.load(open(FARM + "/progress/" + pk + "_" + start + ".json"))
+                        if time.time() - pj.get("ts", 0) < 120: prog = f"{pj['pct']}% ({pj.get('note', '')})"
+                    except Exception: pass
+                rendering.setdefault(w, []).append({"job": j.get("Name", ""), "jobId": i, "frames": fr, "progress": prog})
+        status = j.get("Status", "?")
+        if j.get("RenderingChunks", "0") not in ("0", "") and status == "Active": status = "Rendering"
+        if j.get("FailedChunks", "0") not in ("0", "") and status not in ("Rendering",): status = "Failed"
+        total = int(j.get("TaskCount") or len(ts) or 0); done = int(j.get("CompletedChunks") or 0)
+        jlist.append({"id": i, "name": j.get("Name", ""), "status": status, "done": done, "total": total,
+                      "rendering": int(j.get("RenderingChunks") or 0), "failed": int(j.get("FailedChunks") or 0),
+                      "frames": j.get("Frames", ""), "submitted": j.get("SubmitDateTime", ""),
+                      "cells": cells, "meta": meta.get(i, {})})
+    for w in workers:
+        h = hosts.get(w["name"], {})
+        w.update(licensed=LIC.get(w["name"]), cores=h.get("cores", ""), gpu=h.get("gpu", ""), load=h.get("load", ""), live=w["name"] in hosts,
+                 rendering=rendering.get(w["name"], []), locked=is_locked(w["name"]))
+        w["share"] = split_total.get(w["name"], {})
+    for n, h in hosts.items():
+        if n not in [w["name"] for w in workers]:
+            workers.append({"name": n, "state": "No worker", "cores": h.get("cores", ""), "gpu": h.get("gpu", ""),
+                            "load": h.get("load", ""), "live": True, "rendering": [], "share": {}, "ip": ""})
+    STATE.update(ts=time.time(), farm="up" if workers else "down", workers=workers, jobs=jlist,
+                 split={"total": split_total, "jobs": split_jobs}, hfs=sorted(hfs_hosts(), reverse=True), hfsHosts=hfs_hosts(), host=ME)
+    # compact snapshot for the on-screen beacons (read by farm-beacon on every machine)
+    snap = {"ts": time.time(), "workers": {w["name"]: {"state": w["state"], "rendering": w["rendering"], "load": w["load"]} for w in workers},
+            "jobs": [{k: j[k] for k in ("name", "status", "done", "total")} for j in jlist if j["status"] in ("Rendering", "Active", "Suspended")][-3:],
+            "split": split_total}
+    tmp = STATE_PATH + ".tmp"; json.dump(snap, open(tmp, "w")); os.replace(tmp, STATE_PATH)
+
+
+AUTO_FLAG = os.path.expanduser("~/.farm/auto_beacon_off")   # create this file to disable auto panels
+_auto = {"on": False, "idle_since": None}
+
+
+def auto_beacons():
+    """Show the live panel on every machine when a job starts rendering; hide it shortly after the farm goes idle."""
+    if os.path.exists(AUTO_FLAG): return
+    busy = any(w.get("rendering") for w in STATE.get("workers", []))
+    names = [w["name"] for w in STATE.get("workers", []) if w.get("state") != "Offline"]
+    if busy and not _auto["on"]:
+        _auto["on"], _auto["idle_since"] = True, None
+        for n in names: threading.Thread(target=beacon, args=(n, "live"), daemon=True).start()
+    elif busy:
+        _auto["idle_since"] = None
+    elif _auto["on"]:
+        _auto["idle_since"] = _auto["idle_since"] or time.time()
+        if time.time() - _auto["idle_since"] > 12:
+            _auto["on"] = False
+            for n in names: threading.Thread(target=beacon, args=(n, "stop"), daemon=True).start()
+
+
+JOIN_FLAG = os.path.expanduser("~/.farm/auto_join_off")   # create this file to disable auto-joining
+_joined = {}
+DBHOST = (open(os.path.expanduser("~/.farm/dbhost")).read().strip() if os.path.exists(os.path.expanduser("~/.farm/dbhost")) else ME)
+
+
+def _join(h):
+    sv = f"{FARM}/bin/farm-svc"
+    cmd = (f"{sv} start worker" if h == DBHOST else f"{sv} start tunnel; {sv} start worker")
+    full = ["bash", "-c", cmd] if h == ME else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", h, cmd]
+    try: subprocess.run(full, capture_output=True, timeout=60)
+    except Exception: pass
+
+
+CHECK_SH = r'''pgrep -x deadlineworker >/dev/null && echo W=1 || echo W=0
+echo H=$(ls -d /opt/hfs*/ 2>/dev/null | while read d; do [ -x $d/bin/hrender ] && basename $d; done | tr '\n' ' ')
+d=$(ls -d /opt/hfs*/ | sort | tail -1); cd $d && . ./houdini_setup_bash >/dev/null 2>&1
+sesictrl print-license 2>&1 | grep -q "not logged into" && echo L=0 || echo L=1'''
+
+
+def _check_join(h):
+    full = ["bash", "-c", CHECK_SH] if h == ME else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", h, CHECK_SH]
+    try:
+        out = subprocess.run(full, capture_output=True, text=True, timeout=60).stdout
+        kv_ = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+        if kv_.get("H") is not None: HFS_BY_HOST[h] = kv_["H"].split()
+        if "L" in kv_: LIC[h] = kv_["L"] == "1"
+        sv = f"{FARM}/bin/farm-svc"
+        if LIC.get(h) is False:   # not logged in to SideFX here: a worker would only fail tasks, so keep it stopped
+            if kv_.get("W") == "1":
+                subprocess.run(["bash", "-c", f"{sv} stop worker"] if h == ME else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", h, f"{sv} stop worker"], capture_output=True, timeout=60)
+        elif kv_.get("W") == "0" and not os.path.exists(JOIN_FLAG) and not os.path.exists(f"{FARM}/yielded/{h}"): _join(h)
+    except Exception: pass
+
+
+def auto_join():
+    """Every ~45 s, make sure each signed-in machine (fresh heartbeat) is running a worker; start tunnel + worker if not."""
+    now = time.time()
+    for w in STATE.get("workers", []):
+        n = w["name"]
+        if w.get("live") and re.fullmatch(r"[\w.-]+", n) and now - _joined.get(n, 0) > 45:
+            _joined[n] = now
+            threading.Thread(target=_check_join, args=(n,), daemon=True).start()
+
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import farm_notify
+    NOTIFY = farm_notify.Notifier()
+except Exception:  # noqa
+    NOTIFY = None
+
+
+def poll_loop():
+    while True:
+        try:
+            poll_once(); auto_beacons(); auto_join()
+            if NOTIFY: NOTIFY.check(STATE.get("jobs", []))
+        except Exception as e:  # noqa
+            STATE["error"] = str(e)
+        time.sleep(2.5)
+
+
+# ------------------------------------------------------------------ hython helpers
+def hython(code, *args, timeout=240):
+    hfs = (hfs_versions() or ["hfs21.0.700"])[0]
+    cmd = f"cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && hython -c {shlex.quote(code)} " + " ".join(shlex.quote(str(a)) for a in args)
+    r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+    return r.stdout, r.stderr
+
+
+DETECT_PY = r'''
+import hou, sys, json
+hou.hipFile.load(sys.argv[1], suppress_save_prompt=True, ignore_load_warnings=True)
+hou.setFrame(float(sys.argv[2]))
+res = []
+def look(n):
+    t = n.type().name()
+    out = ""; parm = ""; raw = ""
+    for pn in ("picture", "vm_picture", "sopoutput", "outputimage", "copoutput", "ri_display_0"):
+        p = n.parm(pn)
+        if p is not None:
+            try: v = p.eval()
+            except Exception: v = ""
+            if v and not v.startswith("op:"): out, parm = v, pn; raw = p.unexpandedString(); break
+    if not out and n.parm("outputimage") is not None:   # Solaris/USD render ROP: output is set by the render settings; "Override Output Image" redirects it
+        parm = "outputimage"; raw = "$HIPNAME.$F4.exr"
+        st = hou.node("/stage")
+        for c in (st.children() if st else []):
+            if c.type().name().split("::")[0] in ("karmarendersettings", "rendersettings", "renderproduct", "karmarenderproducts") and c.parm("picture") is not None:
+                raw = c.parm("picture").unexpandedString(); out = c.parm("picture").eval(); break
+    has_frame = True
+    if out and parm:
+        try:
+            f0 = hou.frame(); hou.setFrame(f0 + 1); o2 = n.parm(parm).eval(); hou.setFrame(f0)
+            has_frame = (o2 != out) or ("$F" in raw)
+        except Exception: pass
+    res.append({"path": n.path(), "type": t, "hasFrame": has_frame, "out": out, "parm": parm, "raw": raw, "frange": [n.evalParm("f1") if n.parm("f1") else None, n.evalParm("f2") if n.parm("f2") else None]})
+o = hou.node("/out")
+if o:
+    for c in o.children():
+        if c.type().category().name() == "Driver": look(c)
+s = hou.node("/stage")
+if s:
+    for c in s.children():
+        if c.type().name() in ("usdrender_rop", "usdrender"): look(c)
+print("JSON" + json.dumps({"rops": res, "range": [hou.playbar.playbackRange()[0], hou.playbar.playbackRange()[1]], "hip": hou.hipFile.path(), "hipdir": hou.getenv("HIP")}))
+'''
+
+
+def out_glob(out):
+    if not out: return None, None
+    d, base = os.path.split(out)
+    g = re.sub(r"\d+(?!.*\d)", "*", base)
+    return d, g
+
+
+def detect(scene, f1=1):
+    so, se = hython(DETECT_PY, scene, f1)
+    for line in so.splitlines():
+        if line.startswith("JSON"):
+            data = json.loads(line[4:])
+            for r in data["rops"]:
+                r["dir"], r["glob"] = out_glob(r["out"])
+            return data
+    return {"error": (se or so)[-400:] or "could not read scene", "rops": []}
+
+
+# ------------------------------------------------------------------ USD / Husk
+USD_EXT = (".usd", ".usda", ".usdc", ".usdz")
+
+
+def preflight(usd):
+    hfs = (hfs_versions() or ["hfs22.0.387"])[0]
+    cmd = f"cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && hython {FARM}/bin/farm-preflight {shlex.quote(usd)} {shlex.quote(HOME)}"
+    r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=240)
+    for line in r.stdout.splitlines():
+        if line.startswith("JSON"): return json.loads(line[4:])
+    return {"fatal": (r.stderr or r.stdout)[-400:] or "pre-flight failed"}
+
+
+def usd_info(usd):
+    if not usd.startswith(HOME + "/") or not os.path.isfile(usd) or not usd.lower().endswith(USD_EXT):
+        return {"error": "Choose a .usd/.usda/.usdc file inside your home folder."}
+    d = preflight(usd)
+    if d.get("fatal"): return {"error": d["fatal"]}
+    name = ""
+    for pr in d.get("products", []):
+        if pr["name"]: name = pr["name"]; break
+    base = os.path.splitext(os.path.basename(usd))[0]
+    if name and not os.path.isabs(name): name = os.path.join(os.path.dirname(usd), name)
+    d["defaultOut"] = name if name and "$F" in name else os.path.join(os.path.dirname(usd), "render", base + ".$F4.exr")
+    return d
+
+
+def submit_usd(p):
+    usd, out = p["scene"], (p.get("usdOut") or "").strip()
+    f1, f2, step, chunk = int(p["f1"]), int(p["f2"]), max(1, int(p.get("step", 1))), max(1, int(p.get("chunk", 1)))
+    pri, nice = int(p.get("priority", 50)), int(p.get("nice", 0))
+    hfs = p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
+    if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
+    if not (usd.startswith(HOME + "/") and os.path.isfile(usd)): return {"error": "USD must be a file inside your home folder."}
+    if not (out.startswith(HOME + "/") and "$F" in out): return {"error": "Output must be inside your home folder and contain $F4 (e.g. render/shot.$F4.exr)."}
+    pf = None if p.get("skipPreflight") else preflight(usd)
+    if pf is not None:
+        if pf.get("fatal"): return {"error": "Pre-flight: " + pf["fatal"]}
+        if pf["missing"] or pf["unreachable"]:
+            lines = [f"missing: {m['path']}" for m in pf["missing"][:6]] + [f"not reachable from the farm: {m['path']}" for m in pf["unreachable"][:4]]
+            return {"error": "Pre-flight failed — " + "; ".join(lines), "preflight": pf}
+    engine = {"cpu": "cpu", "xpu": "xpu"}.get(p.get("engine", "cpu"), "cpu")
+    name = p.get("name") or os.path.splitext(os.path.basename(usd))[0]
+    pkey = re.sub(r"[^\w-]", "_", name)[:24] + "-" + hashlib.md5(str(time.time()).encode()).hexdigest()[:6]
+    q = shlex.quote
+    run = [f"python3 {q(FARM + '/bin/farm-husk')}", "--usd", q(usd), "--out", q(out), "--f1 <STARTFRAME> --f2 <ENDFRAME>", "--step", str(step),
+           "--engine", engine, "--threads", str(int(p.get("threads", 0))), "--job", q(pkey)]
+    if p.get("samples"): run += ["--samples", str(int(p["samples"]))]
+    if re.fullmatch(r"\d+x\d+", p.get("res", "") or ""): run += ["--res", p["res"]]
+    if p.get("timeout"): run += ["--timeout", str(int(p["timeout"]))]
+    if p.get("settings"): run += ["--settings", q(p["settings"])]
+    cmdline = f"export HOME={q(HOME)} USER={q(os.environ.get('USER', ''))} LOGNAME={q(os.environ.get('USER', ''))} && cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && " \
+              + (f"nice -n {nice} " if nice else "") + " ".join(run)
+    args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % cmdline,
+            "-frames", f"{f1}-{f2}" + (f"x{step}" if step > 1 else ""), "-chunksize", str(chunk), "-priority", str(pri), "-name", name]
+    have = sorted(hfs_hosts().get(hfs, []))
+    live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
+    if engine == "xpu":
+        gpu = [w["name"] for w in STATE.get("workers", []) if w.get("live") and str(w.get("gpu")) not in ("", "0")]
+        have = sorted(set(have) & set(gpu)) if have else gpu
+    if have and live and set(live) - set(have): args += ["-prop", "Whitelist=" + ",".join(have)]
+    if p.get("suspended"): args += ["-initialstatus", "Suspended"]
+    res = dl(*args)
+    m = re.search(r"JobID=(\w+)", res)
+    if not m: return {"error": res[-400:]}
+    jid = m.group(1)
+    meta = load_meta(); d, g = os.path.split(out)
+    meta[jid] = {"scene": usd, "rop": "husk:" + engine, "f1": f1, "f2": f2, "step": step, "dir": d, "glob": re.sub(r"\$F\d?", "*", g), "pkey": pkey, "ts": time.time()}
+    save_meta(meta)
+    return {"id": jid}
+
+
+# ------------------------------------------------------------------ submit
+def submit(p):
+    if p.get("kind") == "usd": return submit_usd(p)
+    sc, rop = p["scene"], p["rop"]
+    f1, f2, step, chunk = int(p["f1"]), int(p["f2"]), int(p.get("step", 1)), int(p.get("chunk", 1))
+    pri, nice, hfs = int(p.get("priority", 50)), int(p.get("nice", 0)), p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
+    if not os.path.isfile(sc) or not sc.startswith(HOME + "/"): return {"error": "Scene must be a file inside your home folder."}
+    if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
+    if not rop.startswith("/"): return {"error": "Render node must look like /out/karma1"}
+    name = p.get("name") or os.path.splitext(os.path.basename(sc))[0]
+    parts = [f"export HOME={shlex.quote(HOME)} USER={shlex.quote(os.environ.get('USER', ''))} LOGNAME={shlex.quote(os.environ.get('USER', ''))}", "&&",
+             "cd", shlex.quote(f"/opt/{hfs}"), "&&", "source ./houdini_setup_bash >/dev/null 2>&1", "&&"]
+    if nice: parts += ["nice", "-n", str(nice)]
+    od = (p.get("outDir") or "").strip()
+    if od:
+        if not (od.startswith("/") and under_home(od)): return {"error": "Output folder must be inside your home folder."}
+        if not p.get("parm") or not p.get("raw"):
+            return {"error": "This render node has no output setting the farm can redirect. Clear the output folder box to use the scene's own."}
+        od = os.path.realpath(od); os.makedirs(od, exist_ok=True)
+        tpl = os.path.basename((p.get("nameTpl") or p["raw"]).strip())
+        if not re.search(r"\$F\d?|\$FF", tpl): return {"error": "The file name needs a frame number such as $F4 (e.g. shot.$F4.exr), otherwise every frame overwrites the same file."}
+        if "/" in tpl or not tpl: return {"error": "File name must not contain folders."}
+        newval = os.path.join(od, tpl)
+        parts += ["hython", f"{FARM}/bin/farm-render-rop", shlex.quote(sc), shlex.quote(rop), shlex.quote(p["parm"]), shlex.quote(newval), "<STARTFRAME>", "<ENDFRAME>", str(step)]
+        p["dir"], p["glob"] = od, re.sub(r"\$F\d?|\$FF", "*", tpl)
+    else:
+        if p.get("hasFrame") is False:
+            return {"error": "This render node's own output has no frame number, so every frame would overwrite the same file. Set an Output folder and a file name with $F4."}
+        if p.get("parm") and p.get("validate", True):   # run through the validating wrapper (exit 4 if a frame is missing/invalid)
+            parts += ["hython", f"{FARM}/bin/farm-render-rop", shlex.quote(sc), shlex.quote(rop), shlex.quote(p["parm"]), "''", "<STARTFRAME>", "<ENDFRAME>", str(step)]
+            p["__wrapper"] = True
+        else:
+            parts += ["hrender"] + (["-R"] if p.get("renderLicense", True) else []) + ["-e", "-f", "<STARTFRAME>", "<ENDFRAME>", "-i", str(step), "-d", shlex.quote(rop)]
+    if not od and not p.get("__wrapper"):
+        if p.get("extra"): parts.append(p["extra"])
+        parts.append(shlex.quote(sc))
+    args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % " ".join(parts),
+            "-frames", f"{f1}-{f2}" + (f"x{step}" if step > 1 else ""), "-chunksize", str(chunk), "-priority", str(pri), "-name", name]
+    have = sorted(hfs_hosts().get(hfs, []))
+    live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
+    if have and live and set(live) - set(have):   # some machines lack this Houdini: only send tasks to those that have it
+        args += ["-prop", "Whitelist=" + ",".join(have)]
+    if p.get("suspended"): args += ["-initialstatus", "Suspended"]
+    out = dl(*args)
+    m = re.search(r"JobID=(\w+)", out)
+    if not m: return {"error": out[-400:]}
+    jid = m.group(1)
+    meta = load_meta(); meta[jid] = {"scene": sc, "rop": rop, "f1": f1, "f2": f2, "step": step, "dir": p.get("dir"), "glob": p.get("glob"), "ts": time.time()}
+    save_meta(meta)
+    return {"id": jid}
+
+
+# ------------------------------------------------------------------ PDG / TOPs and staged pipelines (DAG)
+def _hfs_prefix(hfs, nice=0):
+    q = shlex.quote
+    return f"export HOME={q(HOME)} USER={q(os.environ.get('USER', ''))} LOGNAME={q(os.environ.get('USER', ''))} && cd /opt/{hfs} && " \
+           f"source ./houdini_setup_bash >/dev/null 2>&1 && " + (f"nice -n {nice} " if nice else "")
+
+
+def _whitelist(hfs):
+    have = sorted(hfs_hosts().get(hfs, []))
+    live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
+    return ["-prop", "Whitelist=" + ",".join(have)] if have and live and set(live) - set(have) else []
+
+
+def tops_info(hip):
+    if not (hip.startswith(HOME + "/") and os.path.isfile(hip)): return {"error": "Choose a .hip file inside your home folder."}
+    hfs = (hfs_versions() or ["hfs22.0.466"])[0]
+    cmd = f"cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && hython {FARM}/bin/farm-tops inspect {shlex.quote(hip)}"
+    r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=240)
+    for line in r.stdout.splitlines():
+        if line.startswith("JSON"): return json.loads(line[4:])
+    return {"error": (r.stderr or r.stdout)[-400:] or "could not read the scene"}
+
+
+def submit_tops(p):
+    """One farm task cooks a whole TOP network on one machine (PDG schedules its work items across that machine's cores)."""
+    hip, node = p["scene"], p["node"]
+    if not (hip.startswith(HOME + "/") and os.path.isfile(hip)): return {"error": "Scene must be a file inside your home folder."}
+    if not re.fullmatch(r"/[\w/]+", node): return {"error": "TOP node must look like /obj/topnet1/ropfetch1"}
+    hfs = p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
+    if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
+    name = p.get("name") or "TOPs " + os.path.basename(hip)
+    cmdline = _hfs_prefix(hfs, int(p.get("nice", 0))) + f"hython {FARM}/bin/farm-tops cook {shlex.quote(hip)} {shlex.quote(node)}" + (" --clean" if p.get("clean") else "")
+    args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % cmdline, "-frames", "1", "-chunksize", "1",
+            "-priority", str(int(p.get("priority", 50))), "-name", name] + _whitelist(hfs)
+    out = dl(*args); m = re.search(r"JobID=(\w+)", out)
+    if not m: return {"error": out[-400:]}
+    meta = load_meta(); meta[m.group(1)] = {"scene": hip, "rop": "tops:" + node, "f1": 1, "f2": 1, "step": 1, "ts": time.time()}; save_meta(meta)
+    return {"id": m.group(1)}
+
+
+def submit_dag(p):
+    """p = {name, tasks:[...]} - see bin/farm_dag.py. Every task becomes a Deadline job that waits for its dependencies."""
+    sys.path.insert(0, f"{FARM}/bin")
+    import farm_dag
+    name = re.sub(r"[^\w-]", "_", p.get("name") or "pipeline")[:40]
+    try: dag = farm_dag.Dag(p["tasks"], path=f"{FARM}/dags/{name}-{int(time.time())}.json")
+    except farm_dag.DagError as e: return {"error": str(e)}
+    for t in dag.tasks.values():
+        for f in t.outputs + t.inputs:
+            if not f.startswith(HOME + "/") or ".." in f: return {"error": f"{t.id}: files must be inside your home folder ({f})"}
+    os.makedirs(f"{FARM}/dags", exist_ok=True)
+    dag.reuse_completed()
+
+    def sub(t, deps):
+        hfs = t.software or sorted(hfs_hosts(), reverse=True)[0]
+        if not re.fullmatch(r"hfs[\d.]+", hfs): raise ValueError("bad software")
+        cmd = _hfs_prefix(hfs) + t.command
+        a = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % cmd, "-frames", t.frames or "1",
+             "-chunksize", str(max(1, t.chunk)), "-name", f"{name}: {t.name}", "-priority", str(int(p.get("priority", 50)))] + _whitelist(hfs)
+        if deps: a += ["-prop", "JobDependencies=" + ",".join(deps)]
+        out = dl(*a); m = re.search(r"JobID=(\w+)", out)
+        if not m: raise RuntimeError(out[-300:])
+        return m.group(1)
+    try: ids = farm_dag.submit_to_deadline(dag, sub)
+    except Exception as e: return {"error": str(e), "partial": {i: t.job_id for i, t in dag.tasks.items() if t.job_id}}
+    return {"ok": True, "jobs": ids, "file": dag.path, "levels": dag.levels()}
+
+
+# ------------------------------------------------------------------ job logs
+REPORTS = f"{HOME}/Thinkbox/DeadlineRepository10/reports"
+
+
+def joblog(jid, index=-1, tail=300, errors=False):
+    """Last `tail` lines of one of the job's log (or error) reports. index -1 = newest."""
+    import bz2
+    if not re.fullmatch(r"[0-9a-f]{24}", jid or ""): return {"error": "bad job id"}
+    names = [n for n in dl("-GetJobErrorReportFilenames" if errors else "-GetJobLogReportFilenames", jid).split() if n.endswith(".bz2")]
+    names = [n for n in names if os.path.realpath(n).startswith(os.path.realpath(REPORTS) + os.sep)]
+    if not names: return {"reports": 0, "text": "(no reports yet)"}
+    try: idx = int(index)
+    except (TypeError, ValueError): idx = -1
+    name = names[idx if -len(names) <= idx < len(names) else -1]
+    try:
+        with bz2.open(name, "rt", errors="replace") as fh: text = fh.read()
+    except OSError as e:
+        return {"error": str(e)}
+    return {"reports": len(names), "index": names.index(name), "text": "\n".join(text.splitlines()[-max(1, min(int(tail), 2000)):])}
+
+
+# ------------------------------------------------------------------ outputs / files
+def under_home(path):
+    rp = os.path.realpath(path)
+    return rp == HOME or rp.startswith(HOME + "/")
+
+
+def outputs(jid):
+    meta = load_meta().get(jid, {})
+    d, g = meta.get("dir"), meta.get("glob")
+    if not d or not g: return {"dir": d, "files": [], "note": "Output location unknown for this job."}
+    files = []
+    for f in glob.glob(os.path.join(d, g)):
+        try: st = os.stat(f); files.append({"name": os.path.basename(f), "size": st.st_size, "mtime": st.st_mtime})
+        except OSError: pass
+    files.sort(key=lambda x: x["name"])
+    return {"dir": d, "glob": g, "files": files[-200:], "count": len(files), "exists": os.path.isdir(d)}
+
+
+def thumb(path):
+    if not under_home(path) or not os.path.isfile(path): return None
+    key = hashlib.md5((path + str(os.path.getmtime(path))).encode()).hexdigest()
+    os.makedirs(f"{FARM}/thumbs", exist_ok=True); out = f"{FARM}/thumbs/{key}.jpg"
+    if not os.path.exists(out):
+        hfs = (hfs_versions() or ["hfs21.0.700"])[0]
+        subprocess.run(["bash", "-c", f"cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && iconvert {shlex.quote(path)} {shlex.quote(out)}"],
+                       capture_output=True, timeout=60)
+    return out if os.path.exists(out) else None
+
+
+def browse(path, exts="", hidden=False):
+    path = os.path.realpath(path or HOME)
+    if not under_home(path) or not os.path.isdir(path): path = HOME
+    want = tuple(x if x.startswith(".") else "." + x for x in exts.lower().split(",") if x)
+    items = []
+    try:
+        for e in os.scandir(path):
+            if e.name.startswith(".") and not hidden: continue
+            try: st = e.stat()
+            except OSError: continue
+            isd = e.is_dir()
+            if not isd and want and not e.name.lower().endswith(want): continue
+            items.append({"name": e.name, "dir": isd, "path": e.path, "size": 0 if isd else st.st_size, "mtime": st.st_mtime})
+    except OSError:
+        pass
+    items.sort(key=lambda i: (not i["dir"], i["name"].lower()))
+    places = [{"name": "Home", "path": HOME}] + [{"name": n, "path": f"{HOME}/{n}"} for n in ("Desktop", "Documents", "Downloads", "Pictures") if os.path.isdir(f"{HOME}/{n}")]
+    for n in sorted(os.listdir(HOME)):
+        if n.lower() in ("render", "renders", "output", "outputs") and os.path.isdir(f"{HOME}/{n}"): places.append({"name": n, "path": f"{HOME}/{n}"})
+    return {"path": path, "parent": os.path.dirname(path) if path != HOME else None, "items": items, "places": places}
+
+
+def mkdir(path, name):
+    if not re.fullmatch(r"[\w .()+-]{1,100}", name or "") or name in (".", ".."): return {"error": "Folder names can use letters, numbers, space . _ - ( ) +"}
+    base = os.path.realpath(path or HOME)
+    if not under_home(base): return {"error": "Only inside your home folder."}
+    new = os.path.join(base, name)
+    try: os.makedirs(new, exist_ok=False)
+    except FileExistsError: return {"error": "That folder already exists."}
+    except OSError as e: return {"error": str(e)}
+    return {"path": new}
+
+
+def existing(d, name_tpl):
+    """How many files in d already match the output name pattern (they would be overwritten)."""
+    import fnmatch
+    if not d or not under_home(d) or not os.path.isdir(d): return {"count": 0, "files": []}
+    tpl = os.path.basename(name_tpl or "")
+    if not re.search(r"\$F\d?|\$FF", tpl): return {"count": 0, "files": []}
+    g = re.sub(r"\$F\d?|\$FF", "*", tpl)
+    try: files = sorted(f for f in os.listdir(d) if fnmatch.fnmatch(f, g) and os.path.isfile(os.path.join(d, f)))
+    except OSError: files = []
+    return {"count": len(files), "files": files[:5]}
+
+
+# ------------------------------------------------------------------ farm control + beacons
+def bg_run(cmd):
+    threading.Thread(target=lambda: subprocess.run(cmd, capture_output=True, timeout=300), daemon=True).start()
+
+
+def beacon(host, mode):
+    if not re.fullmatch(r"[\w.-]+", host) or mode not in ("identify", "live", "stop"): return {"error": "bad request"}
+    if is_locked(host):
+        # the lock screen owns the display: hand it the command through the shared home (no second window needed)
+        os.makedirs(CMDDIR, exist_ok=True)
+        open(os.path.join(CMDDIR, host), "w").write(json.dumps({"mode": mode, "ts": time.time()}))
+        return {"ok": True, "via": "lock"}
+    env = f"DISPLAY=:1 XAUTHORITY=/run/user/{os.getuid()}/gdm/Xauthority"
+    if mode == "stop":
+        cmd = "pkill -u $USER -f '^python3 .*/farm-beacon' ; true"
+    else:
+        cmd = f"pkill -u $USER -f '^python3 .*/farm-beacon' ; {env} setsid nohup python3 {FARM}/bin/farm-beacon {mode} >/dev/null 2>&1 &"
+    full = ["bash", "-c", cmd] if host == ME else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, cmd]
+    try:
+        subprocess.run(full, capture_output=True, timeout=20)
+    except Exception as e:  # noqa
+        return {"error": str(e)}
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ stalled machines
+STALLED_STATES = ("offline", "stalled", "unknown", "no worker")
+
+
+def is_stalled(w):
+    """A machine can be removed only if the farm cannot reach it: not rendering, no fresh heartbeat, and not in a live state."""
+    # no fresh heartbeat (machine logged out/off) and nothing running; Deadline may still show a stale "Idle"
+    return not (w.get("live") or w.get("rendering"))
+
+
+def remove_workers(names):
+    """Remove stalled machines from the Deadline list and drop their stale heartbeat file. Never touches live machines."""
+    by = {w["name"]: w for w in STATE.get("workers", [])}
+    removed, refused = [], []
+    for n in names:
+        if not re.fullmatch(r"[\w.-]+", n): refused.append({"name": n, "why": "bad name"}); continue
+        w = by.get(n)
+        if not w: refused.append({"name": n, "why": "not in list"}); continue
+        if not is_stalled(w): refused.append({"name": n, "why": f"is {w.get('state')} - only offline/stalled machines can be removed"}); continue
+        if w["state"].lower() != "no worker": dl("-DeleteSlave", n)
+        try: os.remove(os.path.join(FARM, "hosts", n))      # stale heartbeat only (farm-owned file)
+        except OSError: pass
+        removed.append(n)
+    STATE["workers"] = [w for w in STATE.get("workers", []) if w["name"] not in removed]
+    return {"ok": True, "removed": removed, "refused": refused}
+
+
+# ------------------------------------------------------------------ lock screen (Qt overlay, see bin/farm-lock)
+LOCKDIR, CMDDIR = os.path.join(FARM, "lock"), os.path.join(FARM, "cmd")
+
+
+def lock_machines(host, mode):
+    """lock/unlock one machine or 'all'. State lives in ~/.farm/lock/<host> (shared home) so it works without ssh."""
+    live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
+    hosts = live if host == "all" else [host]
+    if mode not in ("lock", "unlock") or not all(re.fullmatch(r"[\w.-]+", h) for h in hosts): return {"error": "bad request"}
+    os.makedirs(LOCKDIR, exist_ok=True)
+    env = f"DISPLAY=:1 XAUTHORITY=/run/user/{os.getuid()}/gdm/Xauthority"
+    for h in hosts:
+        flag = os.path.join(LOCKDIR, h)
+        if mode == "unlock":
+            try: os.remove(flag)
+            except OSError: pass
+            continue
+        open(flag, "w").write(str(int(time.time())))
+        cmd = f"pgrep -u $USER -f '[f]arm-lock run' >/dev/null || {env} setsid nohup {FARM}/bin/farm-lock run >/dev/null 2>&1 &"
+        full = ["bash", "-c", cmd] if h == ME else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", h, cmd]
+        try: subprocess.run(full, capture_output=True, timeout=20)
+        except Exception: pass
+    return {"ok": True, "hosts": hosts}
+
+
+def is_locked(host): return os.path.exists(os.path.join(LOCKDIR, host))
+
+
+# ------------------------------------------------------------------ http
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def send(self, code, body, ctype="application/json"):
+        b = body if isinstance(body, bytes) else (body if isinstance(body, str) else json.dumps(body)).encode()
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(b)
+
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(u.query))
+        if u.path in ("/", "/index.html"):
+            return self.send(200, open(f"{FARM}/ui/index.html", "rb").read(), "text/html; charset=utf-8")
+        if u.path == "/api/state": return self.send(200, STATE)
+        if u.path == "/api/browse": return self.send(200, browse(q.get("path"), q.get("exts", ""), q.get("hidden") == "1"))
+        if u.path == "/api/existing": return self.send(200, existing(q.get("dir", ""), q.get("name", "")))
+        if u.path == "/api/joblog": return self.send(200, joblog(q.get("id", ""), q.get("n", -1), q.get("tail", 300), q.get("errors") == "1"))
+        if u.path == "/api/outputs": return self.send(200, outputs(q.get("job", "")))
+        if u.path == "/api/thumb":
+            t = thumb(q.get("path", ""))
+            return self.send(200, open(t, "rb").read(), "image/jpeg") if t else self.send(404, "no preview", "text/plain")
+        self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        try: p = json.loads(self.rfile.read(n) or b"{}")
+        except Exception: return self.send(400, {"error": "bad json"})
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            if path == "/api/mkdir": return self.send(200, mkdir(p.get("path", ""), p.get("name", "")))
+            if path == "/api/usd-info": return self.send(200, usd_info(p.get("scene", "")))
+            if path == "/api/detect": return self.send(200, detect(p["scene"], p.get("f1", 1)) if under_home(p.get("scene", "/")) else {"error": "scene must be in home"})
+            if path == "/api/submit": return self.send(200, submit(p))
+            if path == "/api/job":
+                a = {"suspend": "-SuspendJob", "resume": "-ResumeJob", "requeue": "-RequeueJob", "delete": "-DeleteJob"}.get(p.get("action"))
+                ids = [i for i in p.get("ids", []) if re.fullmatch(r"[0-9a-f]{24}", i)]
+                if not a or not ids: return self.send(400, {"error": "bad request"})
+                dl(a, ",".join(ids)); JOB_CACHE.clear(); return self.send(200, {"ok": True})
+            if path == "/api/farm":
+                act = p.get("action")
+                if act == "up": bg_run([f"{FARM}/bin/farm-up"])
+                elif act == "down": bg_run([f"{FARM}/bin/farm-down"])
+                elif act == "restart": bg_run(["bash", "-c", f"{FARM}/bin/farm-down; {FARM}/bin/farm-up"])
+                else: return self.send(400, {"error": "bad action"})
+                return self.send(200, {"ok": True})
+            if path == "/api/stats/clear": return self.send(200, clear_stats())
+            if path == "/api/tops-info": return self.send(200, tops_info(p.get("scene", "")))
+            if path == "/api/submit-tops": return self.send(200, submit_tops(p))
+            if path == "/api/dag/submit": return self.send(200, submit_dag(p))
+            if path == "/api/workers/remove":
+                names = p.get("names", [])
+                if p.get("allStalled"): names = [w["name"] for w in STATE.get("workers", []) if is_stalled(w)]
+                return self.send(200, remove_workers(names))
+            if path == "/api/lock": return self.send(200, lock_machines(p.get("host", ""), p.get("mode", "")))
+            if path == "/api/beacon": return self.send(200, beacon(p.get("host", ""), p.get("mode", "")))
+            if path == "/api/open":
+                d = p.get("path", "")
+                if under_home(d) and os.path.exists(d):
+                    subprocess.Popen(["xdg-open", d], env={**os.environ, "DISPLAY": ":1", "XAUTHORITY": f"/run/user/{os.getuid()}/gdm/Xauthority"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return self.send(200, {"ok": True})
+                return self.send(404, {"error": "path not found"})
+        except Exception as e:  # noqa
+            return self.send(500, {"error": str(e)})
+        self.send(404, {"error": "not found"})
+
+
+if __name__ == "__main__":
+    threading.Thread(target=poll_loop, daemon=True).start()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    print(f"Farm UI on http://127.0.0.1:{PORT}", flush=True)
+    srv.serve_forever()

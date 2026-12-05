@@ -1,0 +1,20 @@
+name: ci
+on: { push: { branches: [main, dev] }, pull_request: {} }
+permissions: { contents: read }
+jobs:
+  test:
+    strategy: { matrix: { os: [ubuntu-latest], python: ["3.9", "3.12"] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: python3 -m compileall -q farm tests
+      - run: python3 -W ignore -m unittest discover -s tests   # Houdini tests skip themselves without Houdini
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }

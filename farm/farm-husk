@@ -1,0 +1,168 @@
+#!/usr/bin/python3
+"""Render a frame chunk with Husk on this machine.
+
+  render to LOCAL scratch -> parse progress -> validate every frame -> copy to the output folder
+  (verified, with retry) -> always clean scratch.
+
+Exit codes (so the farm can retry elsewhere / report clearly):
+  0 ok | 2 bad arguments | 3 not enough local disk | 4 frame missing or invalid
+  5 husk failed or timed out | 6 copy to output failed | 143 cancelled
+Run with the Houdini environment already sourced (husk on PATH).
+"""
+import argparse, os, re, shutil, signal, subprocess, sys, time, json, socket, getpass
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--usd", required=True)
+ap.add_argument("--out", required=True, help="final path pattern, e.g. /home/me/renders/shot.$F4.exr")
+ap.add_argument("--f1", type=int, required=True)
+ap.add_argument("--f2", type=int, required=True)
+ap.add_argument("--step", type=int, default=1)
+ap.add_argument("--renderer", default="BRAY_HdKarma")
+ap.add_argument("--engine", default="cpu", help="karma engine: cpu or xpu (empty = renderer default)")
+ap.add_argument("--threads", type=int, default=0)
+ap.add_argument("--samples", type=int, default=0, help="pixel samples override (0 = use scene)")
+ap.add_argument("--res", default="", help="WxH override")
+ap.add_argument("--settings", default="", help="render settings prim path")
+ap.add_argument("--timeout", type=int, default=0, help="seconds, 0 = none")
+ap.add_argument("--min-bytes", type=int, default=512)
+ap.add_argument("--min-free-gb", type=float, default=2.0)
+ap.add_argument("--no-scratch", action="store_true", help="render straight to the output folder")
+ap.add_argument("--job", default="job")
+ap.add_argument("--extra", default="", help="extra husk args")
+a = ap.parse_args()
+
+HOST = socket.gethostname().split(".")[0]
+USER = getpass.getuser()
+PROG_DIR = os.path.expanduser("~/.farm/progress"); os.makedirs(PROG_DIR, exist_ok=True)
+PROG = f"{PROG_DIR}/{a.job}_{a.f1}.json"
+
+
+def log(m): print(f"[farm-husk {HOST}] {m}", flush=True)
+
+
+def progress(pct, note=""):
+    try:
+        json.dump({"host": HOST, "pct": pct, "f1": a.f1, "f2": a.f2, "note": note, "ts": time.time()}, open(PROG + ".tmp", "w"))
+        os.replace(PROG + ".tmp", PROG)
+    except OSError: pass
+
+
+def frame_name(pattern, f):
+    """Expand $F, $F2..$F9, $FF the way husk does."""
+    def rep(m):
+        n = m.group(1)
+        return str(f).zfill(int(n)) if n else str(f)
+    return re.sub(r"\$F(\d?)", rep, pattern)
+
+
+if not os.path.isfile(a.usd): log(f"USD not found: {a.usd}"); sys.exit(2)
+if "$F" not in a.out: log("--out must contain $F or $F4 so every frame gets its own file"); sys.exit(2)
+frames = list(range(a.f1, a.f2 + 1, max(1, a.step)))
+if not frames: log("empty frame range"); sys.exit(2)
+
+# ---- scratch + disk guard
+base = os.path.join("/var/tmp", f"{USER}-farm-scratch")
+os.makedirs(base, exist_ok=True)
+free_gb = shutil.disk_usage(base).free / 1e9
+if free_gb < a.min_free_gb and not a.no_scratch:
+    log(f"only {free_gb:.1f} GB free in {base} (< {a.min_free_gb}) - refusing this task so another machine takes it"); sys.exit(3)
+scratch = os.path.join(base, f"{a.job}_{a.f1}-{a.f2}_{os.getpid()}")
+final_dir, final_pat = os.path.split(a.out)
+work_dir = final_dir if a.no_scratch else scratch
+os.makedirs(work_dir, exist_ok=True)
+
+cmd = ["husk", "-R", a.renderer, "-f", str(a.f1), "-n", str(len(frames)), "-i", str(a.step), "-j", str(a.threads), "-Va2",
+       "--make-output-path", "-o", os.path.join(work_dir, final_pat)]
+if a.engine: cmd += ["--engine", a.engine]
+if a.samples: cmd += ["-p", str(a.samples)]
+if a.res: cmd += ["-r"] + a.res.lower().split("x")
+if a.settings: cmd += ["-s", a.settings]
+if a.extra: cmd += a.extra.split()
+cmd.append(a.usd)
+
+proc = None
+cancelled = False
+
+
+def kill_tree():
+    if proc and proc.poll() is None:
+        try: os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError: return
+        for _ in range(20):
+            if proc.poll() is not None: return
+            time.sleep(0.5)
+        try: os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+
+
+def on_term(sig, frm):
+    global cancelled
+    cancelled = True; log("cancel received - stopping husk"); kill_tree()
+
+
+signal.signal(signal.SIGTERM, on_term); signal.signal(signal.SIGINT, on_term)
+
+
+def cleanup():
+    if not a.no_scratch: shutil.rmtree(scratch, ignore_errors=True)
+    try: os.remove(PROG)
+    except OSError: pass
+
+
+code = 0
+try:
+    log(f"frames {a.f1}-{a.f2} step {a.step} ({len(frames)}) | scratch {work_dir} | free {free_gb:.0f} GB")
+    log("cmd: " + " ".join(cmd))
+    progress(0, "starting")
+    t0 = time.time()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+    for line in proc.stdout:
+        line = line.rstrip("\n")
+        m = re.match(r"ALF_PROGRESS (\d+)%", line)
+        if m:
+            progress(int(m.group(1)), "rendering"); print(f"Progress: {m.group(1)}%", flush=True); continue
+        print(line, flush=True)
+        if a.timeout and time.time() - t0 > a.timeout:
+            log(f"timeout after {a.timeout}s - killing husk"); kill_tree(); code = 5; break
+    rc = proc.wait()
+    if cancelled: sys.exit(143)
+    if code == 0 and rc != 0: log(f"husk exited with code {rc}"); code = 5
+    # ---- validate (even if husk reported errors, so we show exactly what is missing)
+    progress(100, "validating")
+    bad = []
+    for f in frames:
+        p = os.path.join(work_dir, frame_name(final_pat, f))
+        if not os.path.isfile(p): bad.append((f, "missing")); continue
+        sz = os.path.getsize(p)
+        if sz < a.min_bytes: bad.append((f, f"only {sz} bytes")); continue
+        if p.lower().endswith(".exr"):
+            with open(p, "rb") as fh:
+                if fh.read(4) != b"\x76\x2f\x31\x01": bad.append((f, "not a valid EXR header"))
+    if bad:
+        log("FRAME VALIDATION FAILED: " + ", ".join(f"{f}: {why}" for f, why in bad))
+        if code == 0: code = 4
+    else:
+        log(f"validated {len(frames)} frame(s)")
+        if code == 5: log("husk reported an error but every frame is valid - accepting the task"); code = 0
+    # ---- copy back
+    if code == 0 and not a.no_scratch:
+        os.makedirs(final_dir, exist_ok=True)
+        progress(100, "copying")
+        for f in frames:
+            name = frame_name(final_pat, f); src = os.path.join(work_dir, name); dst = os.path.join(final_dir, name)
+            for attempt in range(1, 5):
+                try:
+                    tmp = dst + ".partial"
+                    shutil.copyfile(src, tmp)
+                    if os.path.getsize(tmp) != os.path.getsize(src): raise OSError("size mismatch after copy")
+                    os.replace(tmp, dst); break
+                except OSError as e:
+                    log(f"copy {name} attempt {attempt} failed: {e}")
+                    if attempt == 4: code = 6
+                    else: time.sleep(2 * attempt)
+            if code == 6: break
+        if code == 0: log(f"copied {len(frames)} frame(s) to {final_dir}")
+    log(f"done in {time.time() - t0:.0f}s, exit {code}")
+finally:
+    kill_tree(); cleanup()
+sys.exit(code)

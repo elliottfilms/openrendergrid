@@ -1,0 +1,23 @@
+#!/bin/bash
+# Lock screen overlay for this machine (Qt). The farm keeps rendering; Identify / Show live still work.
+#   farm-lock lock | unlock | setpin | clearpin | run
+D=$HOME/.farm; H=$(hostname -s)
+qtpy() {   # newest Houdini python that bundles PySide6
+  for h in $(ls -d /opt/hfs* 2>/dev/null | sort -V -r); do
+    p=$(ls -d $h/python/lib/python3.*/site-packages-forced 2>/dev/null | head -1)
+    [ -d "$p/PySide6" ] && { echo "$h"; return; }
+  done
+}
+case "$1" in
+  lock)   mkdir -p $D/lock; date +%s > $D/lock/$H; "$0" run & disown ;;
+  unlock) rm -f $D/lock/$H ;;
+  setpin) read -rsp "New PIN: " p; echo; s=$(head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          printf '%s %s\n' "$s" "$(printf '%s%s' "$s" "$p" | sha256sum | cut -d' ' -f1)" > $D/lock_pin; chmod 600 $D/lock_pin; echo "PIN set (a deterrent only, not OS security)." ;;
+  clearpin) rm -f $D/lock_pin ;;
+  run)
+    hfs=$(qtpy); [ -n "$hfs" ] || { echo "no Houdini with PySide6 found under /opt"; exit 1; }
+    pyd=$(ls -d $hfs/python/lib/python3.*/ | head -1)
+    export QT_QPA_FONTDIR=/usr/share/fonts QT_PLUGIN_PATH="$hfs/dsolib/Qt_plugins" LD_LIBRARY_PATH="$hfs/dsolib:$LD_LIBRARY_PATH" PYTHONHOME="$hfs/python" PYTHONPATH="$(ls -d $pyd/site-packages-forced)"
+    exec "$hfs/python/bin/python3" $D/bin/farm_lock_qt.py ;;
+  *) echo "usage: farm-lock lock|unlock|setpin|clearpin"; exit 2 ;;
+esac

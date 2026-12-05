@@ -1,0 +1,8 @@
+#!/bin/bash
+# Lists machines with a fresh heartbeat (<90s old).
+now=$(date +%s)
+for f in $HOME/.farm/hosts/*; do
+  [ -f "$f" ] || continue
+  read h t rest < "$f"
+  [ $((now - t)) -lt 90 ] && echo "$h $rest"
+done

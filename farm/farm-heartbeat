@@ -1,0 +1,13 @@
+#!/bin/bash
+# Registers this machine in ~/.farm/hosts while you are logged in.
+H=$(hostname -s); D=$HOME/.farm; F=$D/hosts/$H; P=$D/run/$H.pid
+if [ -f "$P" ] && kill -0 "$(cat $P)" 2>/dev/null; then exit 0; fi
+echo $$ > "$P"
+trap 'rm -f "$F" "$P"' EXIT
+while true; do
+  st=$(loginctl show-user "$USER" -p State --value 2>/dev/null)
+  case "$st" in active|online|"") ;; *) exit 0;; esac
+  printf '%s %s cores=%s gpu=%s load=%s\n' "$H" "$(date +%s)" "$(nproc)" \
+    "$(nvidia-smi -L 2>/dev/null | wc -l)" "$(cut -d' ' -f1 /proc/loadavg)" > "$F.tmp" && mv "$F.tmp" "$F"
+  sleep 30
+done

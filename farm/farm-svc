@@ -1,0 +1,35 @@
+#!/bin/bash
+# Manage this machine's farm services as systemd *user* units (self-restarting, independent of any app or terminal).
+#   farm-svc start|stop|restart|status  mongod|worker|tunnel|ui|all
+export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+DBHOST=$(cat ~/.farm/dbhost 2>/dev/null || hostname -s); ME=$(hostname -s)
+start_one() {
+  local u=farm-$1
+  systemctl --user is-active --quiet $u && { echo "$1: already running"; return; }
+  systemctl --user reset-failed $u 2>/dev/null
+  case $1 in
+    mongod) pkill -u $USER -x mongod 2>/dev/null && sleep 3
+            systemd-run --user -q --unit=$u --collect -p Restart=always -p RestartSec=5 \
+              $HOME/Thinkbox/mongo/bin/mongod --dbpath /var/tmp/$USER-deadline-db --bind_ip 127.0.0.1 --port 27017 \
+              --logpath $HOME/Thinkbox/logs/mongod.log --logappend ;;
+    worker) pkill -u $USER -x deadlineworker 2>/dev/null && sleep 2
+            systemd-run --user -q --unit=$u --collect -p Restart=always -p RestartSec=10 $HOME/Thinkbox/worker-fg.sh ;;
+    tunnel) [ "$ME" = "$DBHOST" ] && { echo "tunnel: not needed on the database machine"; return; }
+            systemd-run --user -q --unit=$u --collect -p Restart=always -p RestartSec=5 \
+              ssh -N -i $HOME/.ssh/id_farm -o IdentitiesOnly=yes -o BatchMode=yes -o ExitOnForwardFailure=yes \
+              -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 27017:127.0.0.1:27017 $DBHOST ;;
+    ui)     [ "$ME" = "$DBHOST" ] || { echo "ui: runs on $DBHOST only"; return; }
+            systemd-run --user -q --unit=$u --collect -p Restart=always -p RestartSec=5 /usr/bin/python3 $HOME/.farm/bin/farm-ui ;;
+    guard)  # opt-in yield-to-user guard (not part of "all"); needs ~/.farm/idle_guard_on to act
+            systemd-run --user -q --unit=$u --collect -p Restart=always -p RestartSec=10 /usr/bin/python3 $HOME/.farm/bin/farm-idle-guard ;;
+  esac && echo "$1: started"
+}
+stop_one() { systemctl --user stop farm-$1 2>/dev/null && echo "$1: stopped" || echo "$1: not running"; }
+what=${2:-all}; list="mongod tunnel worker ui"; [ "$what" != all ] && list=$what
+case $1 in
+  start)   for s in $list; do start_one $s; done ;;
+  stop)    for s in $(echo $list | tr ' ' '\n' | tac); do stop_one $s; done ;;
+  restart) for s in $(echo $list | tr ' ' '\n' | tac); do stop_one $s; done; for s in $list; do start_one $s; done ;;
+  status)  for s in $list; do printf '%s: %s\n' $s "$(systemctl --user is-active farm-$s 2>&1)"; done ;;
+  *) echo "usage: farm-svc start|stop|restart|status [mongod|worker|tunnel|ui|guard|all]"; exit 2 ;;
+esac

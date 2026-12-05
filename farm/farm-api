@@ -1,0 +1,28 @@
+#!/usr/bin/python3
+"""farm-api METHOD /api/path [< json body]  -> prints the JSON reply.
+Talks to the farm UI on this machine if it runs here, otherwise through SSH to the DB host
+(the UI only listens on localhost, so nothing is exposed on the network)."""
+import sys, os, re, json, subprocess, urllib.request, urllib.error
+
+method, path = sys.argv[1].upper(), sys.argv[2]
+body = sys.stdin.read() if method == "POST" else None
+if not re.fullmatch(r"/api/[\w/?=&.%$~-]*", path) or method not in ("GET", "POST"):
+    print(json.dumps({"error": "bad request"})); sys.exit(2)
+
+def local():
+    req = urllib.request.Request("http://127.0.0.1:8765" + path, data=body.encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"}, method=method)
+    with urllib.request.urlopen(req, timeout=120) as r: return r.read().decode()
+
+try:
+    print(local()); sys.exit(0)
+except (urllib.error.URLError, ConnectionError, OSError) as e:
+    if isinstance(e, urllib.error.HTTPError): print(e.read().decode()); sys.exit(0)
+
+dbhost = open(os.path.expanduser("~/.farm/dbhost")).read().strip() if os.path.exists(os.path.expanduser("~/.farm/dbhost")) else __import__("socket").gethostname().split(".")[0]
+env = dict(os.environ); env.setdefault("SSH_AUTH_SOCK", f"/run/user/{os.getuid()}/keyring/ssh")
+cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dbhost]
+remote = "curl -s -m 120 " + ("-X POST -H 'Content-Type: application/json' --data-binary @- " if method == "POST" else "") + "'http://127.0.0.1:8765" + path.replace("'", "") + "'"
+r = subprocess.run(cmd + [remote], input=body, capture_output=True, text=True, env=env, timeout=150)
+out = r.stdout.strip()
+print(out if out else json.dumps({"error": "Could not reach the farm on " + dbhost + ". Is farm-up running there? " + r.stderr.strip()[-200:]}))

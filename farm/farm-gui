@@ -1,0 +1,339 @@
+#!/usr/bin/python3
+"""Farm GUI: submit Houdini renders to the Deadline farm on your lab machines and watch them.
+
+Run:  ~/.farm/bin/farm-gui          (opens the window)
+      ~/.farm/bin/farm-gui --selftest   (headless: submits a tiny job and checks the output)
+"""
+import os, sys, re, glob, shlex, subprocess, threading, time, queue
+from concurrent.futures import ThreadPoolExecutor
+
+HOME = os.path.expanduser("~")
+os.environ.update({
+    "DEADLINE_CONFIG_FILE": f"{HOME}/Thinkbox/Deadline10/deadline.ini",
+    "DEADLINE_LOG_PATH": f"{HOME}/Thinkbox/Deadline10/logs",
+    "DEADLINE_LOCAL_USER_PATH": f"{HOME}/Thinkbox/Deadline10/local",
+    "DEADLINE_SYSTEM_PATH": f"{HOME}/Thinkbox/Deadline10/system",
+    "DEADLINE_ROAMING_USER_PATH": f"{HOME}/Thinkbox/Deadline10/roaming",
+})
+DL = f"{HOME}/Thinkbox/Deadline10/bin/deadlinecommand"
+FARM_BIN = f"{HOME}/.farm/bin"
+
+
+def dl(*args, timeout=60):
+    """Run deadlinecommand, return stdout (str). Never raises."""
+    try:
+        r = subprocess.run([DL, *args], capture_output=True, text=True, timeout=timeout, cwd="/tmp")
+        return r.stdout + (r.stderr if r.returncode else "")
+    except Exception as e:  # noqa
+        return f"ERROR: {e}"
+
+
+def kv(text):
+    d = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            d.setdefault(k.strip(), v.strip())
+    return d
+
+
+def houdini_versions():
+    return sorted((os.path.basename(p) for p in glob.glob("/opt/hfs*") if os.path.exists(p + "/bin/hrender")), reverse=True)
+
+
+def build_hrender_cmd(hfs, scene, rop, step, nice, render_license, extra):
+    """The shell command each Deadline task runs. <STARTFRAME>/<ENDFRAME> are filled in by Deadline."""
+    parts = ["cd", shlex.quote(f"/opt/{hfs}"), "&&", "source ./houdini_setup_bash >/dev/null 2>&1", "&&"]
+    if nice:
+        parts += ["nice", "-n", str(nice)]
+    parts += ["hrender"]
+    if render_license:
+        parts += ["-R"]
+    parts += ["-e", "-f", "<STARTFRAME>", "<ENDFRAME>", "-i", str(step), "-d", shlex.quote(rop)]
+    if extra.strip():
+        parts += [extra.strip()]
+    parts += [shlex.quote(scene)]
+    return " ".join(parts)
+
+
+def submit_job(name, scene, rop, f1, f2, step, chunk, hfs, priority, nice, render_license, extra, suspended=False):
+    inner = build_hrender_cmd(hfs, scene, rop, step, nice, render_license, extra)
+    args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", f'-c "{inner}"',
+            "-frames", f"{f1}-{f2}" + (f"x{step}" if step > 1 else ""), "-chunksize", str(chunk),
+            "-priority", str(priority), "-name", name]
+    if suspended:
+        args += ["-initialstatus", "Suspended"]
+    out = dl(*args)
+    m = re.search(r"JobID=(\w+)", out)
+    return (m.group(1) if m else None), out
+
+
+def detect_rops(scene):
+    """Ask hython (headless) for the render nodes in a scene."""
+    hfs = (houdini_versions() or [""])[0]
+    py = ("import hou,sys\nhou.hipFile.load(sys.argv[1],suppress_save_prompt=True,ignore_load_warnings=True)\n"
+          "for p in ('/out','/stage'):\n n=hou.node(p)\n if n:\n  for c in n.allSubChildren() if p=='/stage' else n.children():\n"
+          "   if c.type().category().name() in ('Driver','Lop') and ('rop' in c.type().name() or c.type().name() in "
+          "('karma','geometry','opengl','ifd','rib','fetch','usdrender')): print('ROP',c.path(),c.type().name())\n")
+    cmd = f"cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && hython -c {shlex.quote(py)} {shlex.quote(scene)}"
+    r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=180)
+    return [l.split()[1:] for l in r.stdout.splitlines() if l.startswith("ROP ")], r.stderr[-300:]
+
+
+# ---------------------------------------------------------------- headless self test
+def selftest():
+    import tempfile
+    d = f"{HOME}/.farm/gui-selftest"
+    os.makedirs(d + "/out", exist_ok=True)
+    hfs = houdini_versions()[0]
+    py = ("import hou\ng=hou.node('/obj').createNode('geo','g'); g.createNode('box')\n"
+          "r=hou.node('/out').createNode('geometry','geo1'); r.parm('soppath').set('/obj/g/box1')\n"
+          "r.parm('sopoutput').set('$HIP/out/box.$F4.bgeo.sc'); hou.hipFile.save('%s/t.hipnc')\n" % d)
+    subprocess.run(["bash", "-c", f"cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && hython -c {shlex.quote(py)}"], check=True)
+    jid, out = submit_job("gui-selftest", f"{d}/t.hipnc", "/out/geo1", 1, 8, 1, 2, hfs, 50, 10, True, "")
+    print("submitted:", jid)
+    if not jid:
+        print(out); sys.exit(1)
+    for _ in range(60):
+        info = kv(dl("-GetJob", jid))
+        print(info.get("Status"), info.get("CompletedChunks"), "/", info.get("TaskCount"))
+        if info.get("Status") in ("Completed", "Failed"):
+            break
+        time.sleep(4)
+    n = len(glob.glob(d + "/out/box.*.bgeo.sc"))
+    hosts = sorted({kv(t).get("TaskSlaveName") for t in dl("-GetJobTasks", jid).split("\n\n") if t.strip()} - {None, ""})
+    print(f"frames written: {n}/8; ran on: {hosts}")
+    dl("-DeleteJob", jid)
+    import shutil; shutil.rmtree(d, ignore_errors=True)
+    sys.exit(0 if n == 8 else 1)
+
+
+# ---------------------------------------------------------------- GUI
+def gui():
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+
+    root = tk.Tk()
+    root.title("Render Farm")
+    root.geometry("1050x760")
+    ui = queue.Queue()
+
+    def post(fn, *a):
+        ui.put((fn, a))
+
+    def pump():
+        try:
+            while True:
+                fn, a = ui.get_nowait(); fn(*a)
+        except queue.Empty:
+            pass
+        root.after(150, pump)
+
+    def bg(fn, done=None):
+        def run():
+            try:
+                res = fn()
+            except Exception as e:  # noqa
+                res = e
+            if done:
+                post(done, res)
+        threading.Thread(target=run, daemon=True).start()
+
+    # ---- status bar / farm control
+    top = ttk.LabelFrame(root, text="Farm", padding=6); top.pack(fill="x", padx=8, pady=(8, 4))
+    workers_var = tk.StringVar(value="checking…")
+    ttk.Label(top, textvariable=workers_var).pack(side="left")
+    for text, script, args in (("Stop farm", "farm-down", []), ("Start farm", "farm-up", [])):
+        ttk.Button(top, text=text, command=lambda s=script, a=args: run_script(s, a)).pack(side="right", padx=3)
+
+    log = None
+
+    def say(msg):
+        log.configure(state="normal"); log.insert("end", msg.rstrip() + "\n"); log.see("end"); log.configure(state="disabled")
+
+    def run_script(script, args):
+        say(f"$ {script} {' '.join(args)}  (takes ~40s)")
+        bg(lambda: subprocess.run([f"{FARM_BIN}/{script}", *args], capture_output=True, text=True, timeout=300).stdout,
+           lambda r: say(r if isinstance(r, str) else f"error: {r}"))
+
+    # ---- submit form
+    f = ttk.LabelFrame(root, text="Submit a Houdini render", padding=8); f.pack(fill="x", padx=8, pady=4)
+    v = {k: tk.StringVar() for k in ("name", "scene", "rop", "f1", "f2", "step", "chunk", "pri", "nice", "extra", "hfs")}
+    v["f1"].set("1001"); v["f2"].set("1001"); v["step"].set("1"); v["chunk"].set("1")
+    v["pri"].set("50"); v["nice"].set("10")
+    vers = houdini_versions() or ["hfs21.0.700"]
+    v["hfs"].set(next((x for x in vers if "21.0" in x), vers[0]))
+    lic = tk.BooleanVar(value=True)
+    susp = tk.BooleanVar(value=False)
+
+    def row(r, label, widget, col=0, span=1):
+        ttk.Label(f, text=label).grid(row=r, column=col, sticky="e", padx=4, pady=3)
+        widget.grid(row=r, column=col + 1, columnspan=span, sticky="we", padx=4, pady=3)
+
+    scene_e = ttk.Entry(f, textvariable=v["scene"], width=60)
+    row(0, "Scene (.hip/.hipnc)", scene_e, span=4)
+
+    def browse():
+        p = filedialog.askopenfilename(initialdir=HOME, filetypes=[("Houdini", "*.hip *.hipnc *.hiplc"), ("All", "*")])
+        if p:
+            v["scene"].set(p)
+            if not v["name"].get():
+                v["name"].set(os.path.splitext(os.path.basename(p))[0])
+    ttk.Button(f, text="Browse…", command=browse).grid(row=0, column=5, padx=4)
+
+    rop_cb = ttk.Combobox(f, textvariable=v["rop"], width=40)
+    row(1, "Render node (ROP)", rop_cb, span=3)
+
+    def detect():
+        sc = v["scene"].get().strip()
+        if not os.path.isfile(sc):
+            messagebox.showerror("Scene", "Pick a scene file first."); return
+        say("Detecting render nodes (loads the scene headless, ~10-30s)…")
+        def done(res):
+            if isinstance(res, Exception): say(f"detect failed: {res}"); return
+            rops, err = res
+            rop_cb["values"] = [r[0] for r in rops]
+            if rops: v["rop"].set(rops[0][0])
+            say("Found: " + (", ".join(f"{p} ({t})" for p, t in rops) if rops else "none. " + err))
+        bg(lambda: detect_rops(sc), done)
+    ttk.Button(f, text="Detect", command=detect).grid(row=1, column=4, padx=4)
+
+    row(2, "Job name", ttk.Entry(f, textvariable=v["name"]), span=3)
+    ttk.Label(f, text="Houdini").grid(row=2, column=4, sticky="e")
+    ttk.Combobox(f, textvariable=v["hfs"], values=vers, width=16, state="readonly").grid(row=2, column=5, padx=4)
+
+    r3 = ttk.Frame(f); r3.grid(row=3, column=0, columnspan=6, sticky="w", pady=3)
+    for label, key, w in (("Frames", "f1", 7), ("to", "f2", 7), ("step", "step", 4), ("frames/task", "chunk", 4), ("priority", "pri", 5), ("nice", "nice", 4)):
+        ttk.Label(r3, text=label).pack(side="left", padx=(10, 2))
+        ttk.Entry(r3, textvariable=v[key], width=w).pack(side="left")
+    ttk.Checkbutton(r3, text="Render licence (-R)", variable=lic).pack(side="left", padx=12)
+    ttk.Checkbutton(r3, text="Submit suspended", variable=susp).pack(side="left", padx=4)
+    row(4, "Extra hrender args", ttk.Entry(f, textvariable=v["extra"]), span=4)
+    f.columnconfigure(1, weight=1)
+
+    def do_submit():
+        try:
+            sc = v["scene"].get().strip(); rop = v["rop"].get().strip()
+            f1, f2, step, chunk = (int(v[k].get()) for k in ("f1", "f2", "step", "chunk"))
+            pri, nice = int(v["pri"].get()), int(v["nice"].get() or 0)
+        except ValueError:
+            messagebox.showerror("Submit", "Frames, step, chunk, priority and nice must be numbers."); return
+        if not os.path.isfile(sc): messagebox.showerror("Submit", "Scene file not found."); return
+        if not sc.startswith(HOME + "/"):
+            messagebox.showerror("Submit", "The scene must be inside your home folder so every machine can see it."); return
+        if not rop.startswith("/"): messagebox.showerror("Submit", "Enter the render node path, e.g. /out/karma1."); return
+        if f2 < f1: messagebox.showerror("Submit", "End frame is before start frame."); return
+        if " " in sc: messagebox.showwarning("Scene path", "Spaces in the path may cause trouble; consider renaming.")
+        name = v["name"].get().strip() or os.path.splitext(os.path.basename(sc))[0]
+        n_tasks = -(-((f2 - f1) // step + 1) // chunk)
+        if not messagebox.askyesno("Submit", f"Submit '{name}'?\n{rop}  frames {f1}-{f2} (step {step})\n{n_tasks} tasks on the farm."):
+            return
+        def done(res):
+            if isinstance(res, Exception): say(f"submit failed: {res}"); return
+            jid, out = res
+            say(f"Submitted {name}: {jid}" if jid else "SUBMIT FAILED:\n" + out[-600:])
+            refresh()
+        bg(lambda: submit_job(name, sc, rop, f1, f2, step, chunk, v["hfs"].get(), pri, nice, lic.get(), v["extra"].get(), susp.get()), done)
+    ttk.Button(f, text="Submit job", command=do_submit).grid(row=4, column=5, padx=4, pady=4)
+
+    # ---- jobs table
+    jf = ttk.LabelFrame(root, text="Jobs", padding=6); jf.pack(fill="both", expand=True, padx=8, pady=4)
+    cols = ("name", "status", "progress", "tasks", "submitted", "id")
+    tree = ttk.Treeview(jf, columns=cols, show="headings", height=9, selectmode="extended")
+    for c, w in zip(cols, (240, 90, 120, 70, 150, 220)):
+        tree.heading(c, text=c.capitalize()); tree.column(c, width=w, anchor="w")
+    tree.pack(side="left", fill="both", expand=True)
+    sb = ttk.Scrollbar(jf, command=tree.yview); sb.pack(side="left", fill="y"); tree.configure(yscrollcommand=sb.set)
+    tree.tag_configure("Completed", foreground="#2e7d32"); tree.tag_configure("Failed", foreground="#c62828")
+    tree.tag_configure("Rendering", foreground="#1565c0"); tree.tag_configure("Suspended", foreground="#8d6e00")
+
+    def selected_ids():
+        return [tree.item(i, "values")[5] for i in tree.selection()]
+
+    def act(cmd, confirm=None):
+        ids = selected_ids()
+        if not ids: return
+        if confirm and not messagebox.askyesno("Confirm", confirm.format(n=len(ids))): return
+        bg(lambda: dl(cmd, ",".join(ids)), lambda r: (say(f"{cmd} {len(ids)} job(s)"), refresh()))
+
+    def show_tasks():
+        ids = selected_ids()
+        if not ids: return
+        jid = ids[0]
+        def done(txt):
+            w = tk.Toplevel(root); w.title(f"Tasks {jid}"); w.geometry("640x420")
+            t = ttk.Treeview(w, columns=("task", "frames", "worker", "status"), show="headings")
+            for c, wd in zip(("task", "frames", "worker", "status"), (60, 160, 160, 120)):
+                t.heading(c, text=c.capitalize()); t.column(c, width=wd)
+            t.pack(fill="both", expand=True)
+            for block in txt.split("\n\n"):
+                d = kv(block)
+                if d: t.insert("", "end", values=(d.get("TaskId", ""), d.get("TaskFrameList", d.get("TaskStartFrame", "")), d.get("TaskSlaveName", ""), d.get("TaskStatus", "")))
+        bg(lambda: dl("-GetJobTasks", jid), done)
+
+    def show_log():
+        ids = selected_ids()
+        if not ids: return
+        jid = ids[0]
+        def done(txt):
+            w = tk.Toplevel(root); w.title(f"Log {jid}"); w.geometry("900x500")
+            t = tk.Text(w, wrap="none"); t.pack(fill="both", expand=True); t.insert("end", txt or "(no log yet)")
+        bg(lambda: dl("-GetJobLogReports", jid, timeout=30) + "\n" + dl("-GetJobErrorReportFilenames", jid, timeout=30), done)
+
+    bar = ttk.Frame(jf); bar.pack(side="right", fill="y", padx=(8, 0))
+    for text, fn in (("Refresh", lambda: refresh()), ("Suspend", lambda: act("-SuspendJob")), ("Resume", lambda: act("-ResumeJob")),
+                     ("Requeue", lambda: act("-RequeueJob", "Requeue {n} job(s)?")),
+                     ("Delete", lambda: act("-DeleteJob", "Delete {n} job(s)? This cannot be undone.")),
+                     ("Tasks…", show_tasks), ("Logs…", show_log)):
+        ttk.Button(bar, text=text, command=fn).pack(fill="x", pady=2)
+
+    # ---- log
+    lf = ttk.LabelFrame(root, text="Messages", padding=4); lf.pack(fill="x", padx=8, pady=(4, 8))
+    log = tk.Text(lf, height=6, state="disabled"); log.pack(fill="x")
+
+    # ---- refresh
+    busy = {"v": False}
+
+    def fetch():
+        names = [n for n in dl("-GetSlaveNames").split() if n and not n.startswith(("Error", "ERROR"))]
+        states = {n: dl("-GetSlaveInfo", n, "SlaveState").strip().splitlines()[-1:] or ["?"] for n in names}
+        ids = [i for i in dl("-GetJobIds").split() if re.fullmatch(r"[0-9a-f]{24}", i)][-30:]
+        with ThreadPoolExecutor(6) as ex:
+            jobs = list(ex.map(lambda i: kv(dl("-GetJob", i)), ids))
+        return states, jobs
+
+    def render(res):
+        busy["v"] = False
+        if isinstance(res, Exception):
+            workers_var.set(f"database not reachable ({res}) — press Start farm"); return
+        states, jobs = res
+        if not states and not jobs:
+            workers_var.set("no workers / database not reachable — press Start farm")
+        else:
+            workers_var.set("Workers: " + "   ".join(f"{n} [{s[0]}]" for n, s in states.items()))
+        sel = set(selected_ids())
+        tree.delete(*tree.get_children())
+        for j in reversed(jobs):
+            if not j.get("JobId"): continue
+            done_, total = j.get("CompletedChunks", "0"), j.get("TaskCount", "?")
+            status = j.get("Status", "?")
+            if j.get("RenderingChunks", "0") not in ("0", "") and status == "Active": status = "Rendering"
+            if j.get("FailedChunks", "0") not in ("0", ""): status = "Failed" if status != "Rendering" else status
+            iid = tree.insert("", "end", tags=(status,), values=(j.get("Name", ""), status, f"{done_}/{total} done", total, j.get("SubmitDateTime", ""), j["JobId"]))
+            if j["JobId"] in sel: tree.selection_add(iid)
+
+    def refresh():
+        if busy["v"]: return
+        busy["v"] = True
+        bg(fetch, render)
+
+    def tick():
+        refresh(); root.after(6000, tick)
+
+    pump(); tick()
+    say("Ready. Pick a scene, press Detect, then Submit.")
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    selftest() if "--selftest" in sys.argv else gui()

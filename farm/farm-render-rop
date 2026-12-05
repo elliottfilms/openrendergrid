@@ -1,0 +1,33 @@
+# Run under hython: farm-render-rop <hip> <rop> <parm> <newvalue> <f1> <f2> <step>
+# Loads the scene, optionally points the ROP's output parm somewhere else, renders the frame range,
+# then VALIDATES every expected frame (exists, not tiny, valid EXR header). A zero exit code with a
+# missing frame is a failure: exit code 4.   Env FARM_MIN_BYTES overrides the size threshold.
+import hou, sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import farm_validate
+
+hip, rop, parm, val, f1, f2, step = sys.argv[1:8]
+try: hou.hipFile.load(hip)
+except hou.LoadWarning as e: print(e)
+n = hou.node(rop)
+if n is None: sys.exit("render node not found: " + rop)
+if parm and val: n.parm(parm).set(val)
+n.parm("trange").set(1) if n.parm("trange") else None
+a, b, st = float(f1), float(f2), max(1.0, float(step))
+n.render(frame_range=(a, b, st), method=hou.renderMethod.RopByRop)
+
+if parm and n.parm(parm) is not None and not n.parm(parm).evalAtFrame(a).strip():
+    print(f"{parm} is empty on this node (the render settings decide the output) - frames not validated", flush=True)
+elif parm and n.parm(parm) is not None:
+    frames, f = [], a
+    while f <= b + 1e-6:
+        frames.append(f); f += st
+    paths = {int(f) if f == int(f) else f: n.parm(parm).evalAtFrame(f) for f in frames}
+    mb = int(os.environ["FARM_MIN_BYTES"]) if os.environ.get("FARM_MIN_BYTES") else None
+    bad = farm_validate.validate(paths, mb)
+    if bad:
+        print("FRAME VALIDATION FAILED: " + ", ".join(f"{fr}: {why}" for fr, why in bad), flush=True)
+        sys.exit(4)
+    print(f"validated {len(paths)} frame(s)", flush=True)
+else:
+    print("no output parm known - frames not validated", flush=True)

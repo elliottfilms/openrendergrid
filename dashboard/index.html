@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Render Farm</title>
+<style>
+:root{
+  --bg:#f5f5f7; --card:rgba(255,255,255,.72); --card-solid:#fff; --text:#1d1d1f; --dim:#6e6e73; --faint:#aeaeb2;
+  --line:rgba(0,0,0,.08); --blue:#0071e3; --blue-h:#0077ed; --green:#30a14e; --red:#d70015; --amber:#b25f00;
+  --shadow:0 1px 2px rgba(0,0,0,.04),0 8px 30px rgba(0,0,0,.06); --track:rgba(120,120,128,.14); --field:rgba(120,120,128,.1);
+  --m0:#0a84ff; --m1:#bf5af2; --m2:#ff9f0a; --m3:#30d158; --m4:#ff453a;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#000; --card:rgba(28,28,30,.72); --card-solid:#1c1c1e; --text:#f5f5f7; --dim:#98989d; --faint:#636366;
+  --line:rgba(255,255,255,.1); --blue:#0a84ff; --blue-h:#409cff; --green:#30d158; --red:#ff453a; --amber:#ff9f0a;
+  --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 30px rgba(0,0,0,.4); --track:rgba(120,120,128,.3); --field:rgba(120,120,128,.24);}}
+*{box-sizing:border-box;-webkit-font-smoothing:antialiased}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text);font:15px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Inter","Helvetica Neue",system-ui,sans-serif;letter-spacing:-.011em;min-height:100vh}
+button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
+header{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;padding:12px 28px;background:var(--card);backdrop-filter:saturate(180%) blur(24px);-webkit-backdrop-filter:saturate(180%) blur(24px);border-bottom:1px solid var(--line)}
+h1{font-size:19px;font-weight:650;margin:0;letter-spacing:-.02em}
+.spacer{flex:1}
+main{max-width:1180px;margin:0 auto;padding:26px 28px 80px}
+h2{font-size:24px;font-weight:700;letter-spacing:-.025em;margin:34px 0 14px}
+h2 small{font-size:14px;font-weight:500;color:var(--dim);margin-left:8px;letter-spacing:-.01em}
+.card{background:var(--card);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);padding:20px}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(330px,1fr))}
+.btn{border:0;border-radius:980px;padding:7px 16px;background:var(--field);cursor:pointer;font-weight:550;font-size:14px;transition:.15s;white-space:nowrap}
+.btn:hover{filter:brightness(.94)} .btn:active{transform:scale(.97)}
+.btn.primary{background:var(--blue);color:#fff} .btn.primary:hover{background:var(--blue-h);filter:none}
+.btn.danger{color:var(--red)} .btn.sm{padding:5px 12px;font-size:13px} .btn:disabled{opacity:.45;pointer-events:none}
+.seg{display:inline-flex;background:var(--field);border-radius:10px;padding:2px}
+.seg button{border:0;background:none;padding:5px 14px;border-radius:8px;cursor:pointer;font-size:13px;font-weight:550;color:var(--dim)}
+.seg button.on{background:var(--card-solid);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.15)}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;padding:3px 10px;border-radius:980px;background:var(--field);color:var(--dim)}
+.pill i{width:8px;height:8px;border-radius:50%;background:var(--faint);display:inline-block}
+.pill.Idle i,.pill.up i,.pill.Completed i{background:#30d158} .pill.Rendering i{background:#0a84ff;animation:pulse 1.2s infinite}
+.pill.Failed i,.pill.down i{background:#ff453a} .pill.Suspended i,.pill.Offline i{background:#ff9f0a}
+@keyframes pulse{50%{opacity:.35;transform:scale(1.35)}}
+.m-top{display:flex;align-items:center;gap:14px}
+.ring{width:58px;height:58px;flex:none;position:relative}
+.ring svg{transform:rotate(-90deg)} .ring b{position:absolute;inset:0;display:grid;place-items:center;font-size:12.5px;font-weight:650}
+.m-name{font-size:20px;font-weight:700;letter-spacing:-.02em}
+.sub{color:var(--dim);font-size:13px}
+.now{margin:14px 0 12px;padding:10px 12px;border-radius:12px;background:var(--field);font-size:13.5px;min-height:42px}
+.now b{font-weight:650}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.bar{height:10px;border-radius:99px;background:var(--track);overflow:hidden;display:flex}
+.bar>div{height:100%;transition:width .5s}
+.bar.big{height:26px;border-radius:13px}
+.legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:18px}
+.lg{display:flex;gap:10px;align-items:center} .lg i{width:12px;height:12px;border-radius:4px;flex:none}
+.lg b{font-size:15px} .lg span{color:var(--dim);font-size:13px;display:block}
+.job{display:grid;grid-template-columns:1.4fr 1.2fr auto;gap:18px;align-items:center;padding:16px 20px;cursor:pointer;transition:.15s}
+.job:hover{transform:translateY(-1px)} .job+.job{margin-top:12px}
+.job .t{font-weight:650;font-size:16px;letter-spacing:-.015em;margin-bottom:3px}
+.strip{display:flex;flex-wrap:wrap;gap:3px;margin-top:10px}
+.cell{width:14px;height:14px;border-radius:4px;background:var(--track)} .cell.Rendering{animation:pulse 1.1s infinite}
+.cell.Queued{background:var(--track)} .cell.Failed{outline:2px solid var(--red)}
+.empty{color:var(--dim);text-align:center;padding:34px}
+/* sheets */
+.scrim{position:fixed;inset:0;background:rgba(0,0,0,.32);backdrop-filter:blur(4px);z-index:40;display:none;align-items:center;justify-content:center;padding:20px}
+.scrim.show{display:flex}
+.sheet{width:min(680px,100%);max-height:92vh;overflow:auto;background:var(--card-solid);border-radius:24px;padding:26px 28px;box-shadow:0 30px 80px rgba(0,0,0,.35);animation:pop .25s cubic-bezier(.2,.9,.3,1.2)}
+.sheet.wide{width:min(860px,100%)}
+@keyframes pop{from{opacity:0;transform:scale(.96) translateY(10px)}}
+.sheet h3{margin:0 0 4px;font-size:23px;letter-spacing:-.025em}
+.fld{margin-top:16px} .fld label{display:block;font-size:12.5px;font-weight:600;color:var(--dim);margin:0 0 6px 2px;text-transform:uppercase;letter-spacing:.04em}
+.in{width:100%;border:0;background:var(--field);border-radius:12px;padding:10px 13px;outline:none;font-size:15px}
+.in:focus{box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 35%,transparent)}
+.cols{display:grid;grid-template-columns:repeat(4,1fr);gap:12px} .cols.c3{grid-template-columns:repeat(3,1fr)}
+.sw{display:flex;align-items:center;justify-content:space-between;padding:10px 2px}
+.tog{appearance:none;width:44px;height:26px;border-radius:99px;background:var(--track);position:relative;cursor:pointer;transition:.2s;flex:none}
+.tog::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:.2s}
+.tog:checked{background:#34c759} .tog:checked::after{left:20px}
+.mono{font:12.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all}
+.dirbox{max-height:230px;overflow:auto;border-radius:12px;background:var(--field);padding:6px;margin-top:8px}
+.dirbox div{padding:7px 10px;border-radius:8px;cursor:pointer;display:flex;gap:8px;align-items:center;font-size:14px} .dirbox div:hover{background:var(--track)}
+.thumbs{display:flex;gap:10px;overflow:auto;padding:4px 0}
+.thumbs img{height:96px;border-radius:10px;background:var(--field);flex:none}
+.msg{margin-top:10px;font-size:13.5px;color:var(--dim)} .msg.err{color:var(--red)}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);background:rgba(30,30,32,.92);color:#fff;padding:11px 20px;border-radius:99px;opacity:0;transition:.3s;z-index:60;font-size:14px;pointer-events:none}
+.toast.show{opacity:1;transform:translateX(-50%)}
+table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8px;text-align:left;border-bottom:1px solid var(--line)} th{color:var(--dim);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+@media(max-width:760px){.job{grid-template-columns:1fr}.cols{grid-template-columns:repeat(2,1fr)}}
+
+.pk{width:min(880px,100%);height:min(620px,88vh);display:flex;flex-direction:column;padding:0;overflow:hidden}
+.pk-top{display:flex;gap:8px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}
+.pk-main{flex:1;display:flex;min-height:0}
+.pk-side{width:160px;padding:10px 8px;border-right:1px solid var(--line);overflow:auto;flex:none}
+.pk-side div{padding:7px 10px;border-radius:8px;cursor:pointer;font-size:14px} .pk-side div:hover{background:var(--field)}
+.pk-side div.on{background:color-mix(in srgb,var(--blue) 18%,transparent);color:var(--blue);font-weight:600}
+.pk-list{flex:1;overflow:auto;outline:none}
+.pk-row{display:grid;grid-template-columns:1fr 84px 140px;gap:10px;padding:6px 16px;font-size:14px;align-items:center;cursor:default;user-select:none}
+.pk-row:hover{background:var(--field)} .pk-row.sel{background:var(--blue);color:#fff} .pk-row.sel .sub{color:rgba(255,255,255,.8)}
+.pk-row .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk-head{position:sticky;top:0;background:var(--card-solid);font-size:11.5px;font-weight:600;color:var(--dim);text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--line);z-index:1}
+.pk-head:hover{background:var(--card-solid)}
+.pk-foot{display:flex;gap:10px;align-items:center;padding:12px 16px;border-top:1px solid var(--line)}
+.crumbs{flex:1;display:flex;align-items:center;gap:2px;background:var(--field);border-radius:10px;padding:3px 8px;overflow:hidden;white-space:nowrap;min-height:34px;cursor:text}
+.crumbs span.c{padding:3px 6px;border-radius:6px;cursor:pointer;font-size:14px;font-weight:550} .crumbs span.c:hover{background:var(--track)} .crumbs .sep{color:var(--faint)}
+.crumbs input{border:0;background:none;outline:none;width:100%;font-size:14px;color:inherit}
+</style></head>
+<body>
+<header>
+  <h1>Render Farm</h1><span id="farmPill" class="pill"><i></i><span>Connecting…</span></span>
+  <div class="spacer"></div>
+  <div class="seg" title="Start or stop every worker"><button onclick="farm('up')">Start</button><button onclick="farm('restart')">Restart</button><button onclick="farm('down')">Stop</button></div>
+  <button class="btn primary" onclick="openSubmit()">New Render</button>
+</header>
+<main>
+  <h2>Machines <small id="mSub"></small></h2>
+  <div class="row" style="margin:-4px 0 14px;gap:8px"><button class="btn sm" onclick="beaconAll('identify')">Identify all</button><button class="btn sm primary" onclick="beaconAll('live')">Show live on all screens</button><button class="btn sm" onclick="beaconAll('stop')">Hide all</button><button class="btn sm" onclick="lockOne('all','lock')">🔒 Lock all screens</button><button class="btn sm" onclick="lockOne('all','unlock')">🔓 Unlock all</button><button class="btn sm" style="color:#ff453a" onclick="removeWorkers(null)">Remove stalled machines</button></div>
+  <div class="grid" id="machines"></div>
+
+  <h2>Workload split <small>who is rendering what</small></h2>
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:14px">
+      <div class="seg" id="splitSeg"><button class="on" data-k="all">All jobs</button><button data-k="job">Selected job</button></div>
+      <span class="row" style="gap:10px"><span class="sub" id="splitNote"></span><button class="btn sm" onclick="clearStats()" title="Reset the split so only new jobs count">Clear statistics</button></span>
+    </div>
+    <div class="bar big" id="splitBar"></div>
+    <div class="legend" id="splitLegend"></div>
+  </div>
+
+  <h2>Jobs</h2>
+  <div id="jobs"></div>
+</main>
+
+<div class="scrim" id="scrimSubmit" onclick="if(event.target===this)closeSheets()"><div class="sheet" id="submitSheet">
+  <h3>New Render</h3><div class="sub">Frames are split into tasks and shared across every machine that is free.</div>
+  <div class="fld"><label>Scene</label><div class="row" style="flex-wrap:nowrap"><input class="in" id="fScene" placeholder="/home/…/scene.hipnc" oninput="sceneChanged()"><button class="btn" onclick="toggleBrowse()">Choose…</button></div>
+    <div id="browser" class="dirbox" style="display:none"></div></div>
+  <div class="fld" id="ropBox"><label>Render node</label><div class="row" style="flex-wrap:nowrap"><select class="in" id="fRop" onchange="ropChanged()"><option value="">Press “Find nodes” →</option></select><button class="btn" id="btnDetect" onclick="detect()">Find nodes</button></div>
+    <div class="msg" id="detectMsg"></div></div>
+  <div class="fld" id="outFolderBox"><label id="outLbl">Output folder <span class="sub">(optional for Houdini scenes — empty uses the scene’s own)</span></label>
+    <div class="row" style="gap:8px"><input class="in" id="fOutDir" placeholder="/home/…/renders/my_shot" style="flex:1" oninput="outChanged()"><button class="btn sm" onclick="pickOut()">Choose…</button></div>
+    <div id="nameRow" style="margin-top:10px;display:none"><label>File name <span class="sub">— needs a frame number such as $F4</span></label>
+      <div class="row" style="gap:8px"><input class="in" id="fOutName" placeholder="shot.$F4.exr" style="flex:1" oninput="nameTouched=true;outChanged()">
+        <select class="in" id="fPad" style="width:auto" onchange="padChanged()" title="Frame number padding"><option value="4">$F4 → 0001</option><option value="3">$F3 → 001</option><option value="5">$F5 → 00001</option><option value="6">$F6 → 000001</option></select></div></div>
+    <div class="msg" id="nameCheck" style="margin-top:8px"></div></div>
+  <div id="usdBox" style="display:none">
+    <div class="fld"><div class="cols c3">
+      <div><label>Renderer</label><select class="in" id="fEngine"><option value="cpu">Karma CPU</option><option value="xpu">Karma XPU (GPU machines)</option></select></div>
+      <div><label>Pixel samples <span class="sub">(blank = scene)</span></label><input class="in" id="fSamples" type="number" min="1" placeholder="scene"></div>
+      <div><label>Threads <span class="sub">(0 = all)</span></label><input class="in" id="fThreads" type="number" value="0" min="-1"></div></div></div>
+    <div class="fld"><div class="cols c3">
+      <div><label>Resolution override</label><input class="in" id="fRes" placeholder="e.g. 1920x1080"></div>
+      <div><label>Task timeout (min)</label><input class="in" id="fTimeout" type="number" min="0" value="0" placeholder="0 = none"></div><div></div></div></div>
+    <div class="fld"><label>Pre-flight check</label><div id="preflight" class="mono" style="padding:2px"><span class="sub">Choose a USD file to check every layer and texture.</span></div></div>
+  </div>
+  <div class="fld"><label>Frames are saved to</label><div class="mono" id="outInfo" style="padding:2px">Choose a render node to see where the frames will go.</div></div>
+  <div class="fld"><div class="cols">
+    <div><label>First frame</label><input class="in" id="fF1" type="number" value="1001" oninput="summ()"></div>
+    <div><label>Last frame</label><input class="in" id="fF2" type="number" value="1001" oninput="summ()"></div>
+    <div><label>Step</label><input class="in" id="fStep" type="number" value="1" min="1" oninput="summ()"></div>
+    <div><label>Frames / task</label><input class="in" id="fChunk" type="number" value="1" min="1" oninput="summ()"></div></div></div>
+  <div class="fld"><div class="cols c3">
+    <div><label>Name</label><input class="in" id="fName" placeholder="Job name"></div>
+    <div><label>Houdini</label><select class="in" id="fHfs"></select></div>
+    <div><label>Priority <span id="priV">50</span></label><input type="range" id="fPri" min="0" max="100" value="50" style="width:100%;margin-top:8px" oninput="priV.textContent=this.value"></div></div></div>
+  <div class="fld" style="margin-top:8px"><div class="sw" id="licRow"><span>Use render licence (<span class="mono">-R</span>)</span><input class="tog" type="checkbox" id="fLic" checked></div>
+    <div class="sw"><span>Low CPU priority (off by default — you render on your own machines)</span><input class="tog" type="checkbox" id="fNice"></div>
+    <div class="sw"><span>Submit paused</span><input class="tog" type="checkbox" id="fSusp"></div></div>
+  <div class="msg" id="summ"></div><div class="msg err" id="submitErr"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:20px"><button class="btn" onclick="closeSheets()">Cancel</button><button class="btn primary" id="btnSubmit" onclick="submitJob()">Submit</button></div>
+</div></div>
+
+<div class="scrim" id="scrimPick" style="z-index:60" onclick="if(event.target===this)pkClose()"><div class="sheet pk">
+  <div class="pk-top"><button class="btn sm" onclick="pkBack()" title="Back">←</button><button class="btn sm" onclick="pkUp()" title="Up one folder">↑</button>
+    <div class="crumbs" id="pkCrumbs" onclick="pkEditPath(event)"></div>
+    <input class="in" id="pkSearch" placeholder="Filter" style="width:150px;padding:6px 10px" oninput="pkRender()"></div>
+  <div class="pk-main"><div class="pk-side" id="pkSide"></div><div class="pk-list" id="pkList" tabindex="0"></div></div>
+  <div class="pk-foot"><button class="btn sm" onclick="pkNewFolder()">New Folder</button>
+    <label class="sub" style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="pkHidden" onchange="pkLoad(PK.path,false)"> Hidden files</label>
+    <span class="sub mono" id="pkSel" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right"></span>
+    <button class="btn" onclick="pkClose()">Cancel</button><button class="btn primary" id="pkOk" onclick="pkChoose()">Open</button></div>
+</div></div>
+<div class="scrim" id="scrimJob" onclick="if(event.target===this)closeSheets()"><div class="sheet wide" id="jobSheet"></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const MC=['var(--m0)','var(--m1)','var(--m2)','var(--m3)','var(--m4)'];
+let S=null, selJob=null, splitMode='all', openJobId=null, lastOutputs={};
+const color=n=>{const names=(S?.workers||[]).map(w=>w.name).sort();const i=names.indexOf(n);return i<0?'var(--faint)':MC[i%MC.length]};
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('show'),2600)}
+async function api(p,body){const r=await fetch(p,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});return r.json()}
+async function beaconAll(mode){const ws=(S?.workers||[]).filter(w=>w.live);if(!ws.length){toast('No machines online');return}
+  toast(mode==='stop'?'Closing all screens…':mode==='identify'?'Identifying all machines…':'Showing live panel on all screens…');
+  const rs=await Promise.all(ws.map(w=>api('/api/beacon',{host:w.name,mode})));const bad=rs.filter(r=>r.error).length;
+  toast(bad?`Done, ${bad} unreachable`:`Done on ${ws.length} machines`)}
+async function clearStats(){const r=await api('/api/stats/clear',{});toast(r.error?'Could not clear':'Statistics cleared — new jobs only');poll()}
+async function farm(a){toast({up:'Starting the farm…',down:'Stopping workers…',restart:'Restarting the farm…'}[a]);await api('/api/farm',{action:a})}
+async function lockOne(host,mode){const r=await api('/api/lock',{host,mode});toast(r.error?'Could not '+mode:(mode==='lock'?'Locked: '+r.hosts.join(', '):'Unlocked'))}
+async function removeWorkers(names){const st=(S?.workers||[]).filter(w=>!w.live&&!(w.rendering||[]).length);
+  const list=names||st.map(w=>w.name);if(!list.length){toast('No stalled machines');return}
+  if(!confirm('Remove from the farm list: '+list.join(', ')+'?\n\nThey are not signed in / not responding. Only the farm\u2019s own list entry is removed \u2014 no files on those machines are touched. They reappear when you press Start on them.'))return;
+  const r=await api('/api/workers/remove',names?{names}:{allStalled:true});toast('Removed '+(r.removed||[]).length+(r.refused&&r.refused.length?' ('+r.refused.length+' refused)':''))}
+async function beacon(host,mode){const r=await api('/api/beacon',{host,mode});toast(r.error?('Could not reach '+host):(mode==='stop'?'Closed on '+host:'Showing on '+host+'’s screen'))}
+
+function ring(load,cores){const p=Math.min(1,(+load||0)/Math.max(1,+cores||1)),R=24,C=2*Math.PI*R;
+  return `<div class="ring"><svg width="58" height="58"><circle cx="29" cy="29" r="${R}" fill="none" stroke="var(--track)" stroke-width="6"/><circle cx="29" cy="29" r="${R}" fill="none" stroke="var(--blue)" stroke-width="6" stroke-linecap="round" stroke-dasharray="${C*p} ${C}"/></svg><b>${Math.round(p*100)}%</b></div>`}
+
+function render(){
+  if(!S)return;
+  const up=S.farm==='up'; const fp=$('#farmPill'); fp.className='pill '+(up?'up':'down'); fp.lastElementChild.textContent=up?'Farm online':(S.farm==='down'?'Farm offline':'Starting…');
+  const ws=(S.workers||[]); $('#mSub').textContent=ws.length+' machine'+(ws.length==1?'':'s');
+  const split=S.split?.total||{}, tot=Object.values(split).reduce((a,b)=>a+b.done,0);
+  $('#machines').innerHTML=ws.length?ws.map(w=>{const sh=split[w.name]?.done||0,pc=tot?Math.round(100*sh/tot):0,r=w.rendering[0];
+    return `<div class="card"><div class="m-top">${ring(w.load,w.cores)}<div style="flex:1;min-width:0"><div class="m-name"><span style="color:${color(w.name)}">●</span> ${esc(w.name)}</div><div class="sub">${esc(w.cores)} cores · ${w.gpu&&w.gpu!=='0'?'GPU':'no GPU'} ${w.ip?'· '+esc(w.ip):''}</div></div><span class="pill ${esc(w.state)}"><i></i>${esc(w.state)}</span></div>
+    <div class="now">${r?`<b>${esc(r.job)}</b><br>Frame${r.frames.includes('-')?'s':''} ${esc(r.frames)} · ${esc(r.progress||'')}`:`<span class="sub">${w.state==='Idle'?'Waiting for work':esc(w.state)}</span>`}</div>
+    <div class="bar" style="margin-bottom:6px"><div style="width:${pc}%;background:${color(w.name)}"></div></div><div class="sub" style="margin-bottom:14px">${sh} task${sh==1?'':'s'} rendered · ${pc}% of all work</div>
+    ${w.licensed===false?`<div class="sub" style="color:#ff453a;margin:6px 0">⚠ Not logged in to SideFX on this machine — it can’t render until you log in (sign in to SideFX in Houdini or the licence administrator).</div>`:''}<div class="row"><button class="btn sm" onclick="beacon('${esc(w.name)}','identify')">Identify</button><button class="btn sm primary" onclick="beacon('${esc(w.name)}','live')">Show live on screen</button><button class="btn sm" onclick="beacon('${esc(w.name)}','stop')">Hide</button>${w.live?`<button class="btn sm" onclick="lockOne('${esc(w.name)}',${w.locked?"'unlock'":"'lock'"})">${w.locked?'🔓 Unlock':'🔒 Lock'}</button>`:`<button class="btn sm" style="color:#ff453a" onclick="removeWorkers(['${esc(w.name)}'])">Remove</button>`}</div></div>`}).join(''):`<div class="card empty">No machines yet. Sign in on a lab PC and press <b>Start</b>.</div>`;
+  // split
+  const jb=(S.jobs||[]).slice().reverse(); if(splitMode==='job'&&!jb.find(j=>j.id===selJob))selJob=jb[0]?.id;
+  const src=splitMode==='job'?(S.split?.jobs?.[selJob]||{}):split; const t2=Object.values(src).reduce((a,b)=>a+b.done,0)||0;
+  $('#splitNote').textContent=splitMode==='job'?('Job: '+(jb.find(j=>j.id===selJob)?.name||'—')):'Every job so far';
+  const names=ws.map(w=>w.name).sort();
+  $('#splitBar').innerHTML=t2?names.map(n=>`<div title="${n}" style="width:${100*(src[n]?.done||0)/t2}%;background:${color(n)}"></div>`).join(''):'';
+  $('#splitLegend').innerHTML=names.map(n=>{const e=src[n]||{done:0,frames:0,time:0,rendering:0};const avg=e.frames?(e.time/e.frames).toFixed(1)+' s/frame':'—';
+    return `<div class="lg"><i style="background:${color(n)}"></i><div><b>${esc(n)}</b> ${t2?Math.round(100*e.done/t2):0}%<span>${e.done} tasks · ${e.frames} frames · ${avg}${e.rendering?` · ${e.rendering} running`:''}</span></div></div>`}).join('')||'<span class="sub">Nothing rendered yet.</span>';
+  // jobs
+  $('#jobs').innerHTML=jb.length?jb.map(j=>{const pc=j.total?100*j.done/j.total:0;
+    return `<div class="card job" onclick="openJob('${j.id}')"><div><div class="t">${esc(j.name)}</div><div class="sub">${esc(j.frames.length>30?j.frames.slice(0,30)+'…':j.frames)} · ${esc(j.submitted)}</div></div>
+    <div><div class="bar"><div style="width:${pc}%;background:var(--blue)"></div></div><div class="sub" style="margin-top:6px">${j.done} of ${j.total} tasks${j.rendering?` · ${j.rendering} running`:''}${j.failed?` · <span style="color:var(--red)">${j.failed} failed</span>`:''}</div></div>
+    <div class="row" onclick="event.stopPropagation()"><span class="pill ${esc(j.status)}"><i></i>${esc(j.status)}</span>
+      ${j.status==='Suspended'?`<button class="btn sm" onclick="jobAct('resume','${j.id}')">Resume</button>`:`<button class="btn sm" onclick="jobAct('suspend','${j.id}')">Pause</button>`}</div></div>`}).join(''):`<div class="card empty">No jobs yet. Press <b>New Render</b> to send one to the farm.</div>`;
+  if(openJobId)renderJobSheet();
+}
+async function poll(){try{S=await api('/api/state');render()}catch(e){S={farm:'down',workers:[],jobs:[],split:{}};render()}setTimeout(poll,2500)}
+$('#splitSeg').onclick=e=>{const k=e.target.dataset?.k;if(!k)return;splitMode=k;[...$('#splitSeg').children].forEach(b=>b.classList.toggle('on',b.dataset.k===k));render()};
+async function jobAct(a,id){await api('/api/job',{action:a,ids:[id]});toast({suspend:'Paused',resume:'Resumed',requeue:'Re-queued',delete:'Deleted'}[a]);}
+
+/* job detail */
+function openJob(id){openJobId=id;selJob=id;lastOutputs={};$('#scrimJob').classList.add('show');renderJobSheet();loadOutputs()}
+async function loadOutputs(){if(!openJobId)return;lastOutputs=await api('/api/outputs?job='+openJobId);renderJobSheet()}
+setInterval(()=>{if(openJobId)loadOutputs()},5000);
+function renderJobSheet(){const j=(S?.jobs||[]).find(x=>x.id===openJobId);if(!j){$('#jobSheet').innerHTML='<h3>Job not found</h3>';return}
+  const o=lastOutputs||{},sp=S.split?.jobs?.[j.id]||{},t=Object.values(sp).reduce((a,b)=>a+b.done,0);
+  const imgs=(o.files||[]).filter(f=>/\.(exr|png|jpe?g|tiff?|tga)$/i.test(f.name)).slice(-6);
+  $('#jobSheet').innerHTML=`<div class="row" style="justify-content:space-between"><div><h3>${esc(j.name)}</h3><div class="sub">${j.done} of ${j.total} tasks · ${esc(j.frames.slice(0,60))}</div></div><span class="pill ${esc(j.status)}"><i></i>${esc(j.status)}</span></div>
+  <div class="fld"><label>Tasks by machine</label><div class="strip">${j.cells.map(c=>`<div class="cell ${esc(c.s)}" title="Frames ${esc(c.f)} · ${esc(c.w||'waiting')} · ${esc(c.s)}" style="${c.w&&(c.s==='Completed'||c.s==='Rendering')?'background:'+color(c.w):''}"></div>`).join('')}</div>
+    <div class="row" style="margin-top:10px;gap:16px">${Object.entries(sp).map(([n,e])=>`<span class="sub"><b style="color:${color(n)}">●</b> ${esc(n)} ${t?Math.round(100*e.done/t):0}% (${e.done})</span>`).join('')}</div></div>
+  <div class="fld"><label>Where the frames are</label>${o.dir?`<div class="mono">${esc(o.dir)}/${esc(o.glob||'')}</div>
+    <div class="msg">${o.exists===false?'Folder does not exist yet — it appears when the first frame finishes.':`${o.count||0} file${o.count==1?'':'s'} so far`}</div>
+    <div class="row" style="margin-top:10px"><button class="btn sm" onclick="api('/api/open',{path:'${esc(o.dir)}'}).then(r=>toast(r.error?'Folder not found yet':'Opened in Files'))">Show in Files</button><button class="btn sm" onclick="navigator.clipboard.writeText('${esc(o.dir)}');toast('Path copied')">Copy path</button></div>
+    ${imgs.length?`<div class="thumbs" style="margin-top:12px">${imgs.map(f=>`<img title="${esc(f.name)}" src="/api/thumb?path=${encodeURIComponent(o.dir+'/'+f.name)}" onerror="this.style.display='none'">`).join('')}</div>`:''}
+    ${(o.files||[]).length?`<table style="margin-top:10px"><tr><th>File</th><th>Size</th></tr>${o.files.slice(-8).reverse().map(f=>`<tr><td class="mono">${esc(f.name)}</td><td>${(f.size/1048576).toFixed(2)} MB</td></tr>`).join('')}</table>`:''}`
+    :`<div class="msg">${esc(o.note||'Looking…')}</div>`}</div>
+  <div class="row" style="justify-content:space-between;margin-top:22px"><div class="row"><button class="btn sm" onclick="jobAct('requeue','${j.id}')">Re-queue</button><button class="btn sm danger" onclick="if(confirm('Delete this job?')){jobAct('delete','${j.id}');closeSheets()}">Delete</button></div><button class="btn primary" onclick="closeSheets()">Done</button></div>`}
+function closeSheets(){openJobId=null;document.querySelectorAll('.scrim').forEach(s=>s.classList.remove('show'))}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheets()});
+
+
+/* ---------- file / folder picker (explorer style) ---------- */
+let PK={path:'',parent:null,items:[],places:[],sel:null,mode:'file',exts:'',cb:null,hist:[]};
+const fmtSize=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(0)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(1)+' GB';
+const fmtDate=t=>{const d=new Date(t*1000);return d.toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'})+' '+d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})};
+function openPicker(o){PK={...PK,mode:o.mode,exts:o.exts||'',cb:o.cb,sel:null,hist:[],path:''};$('#scrimPick').classList.add('show');
+  $('#pkOk').textContent=o.mode==='dir'?'Choose this folder':'Open';pkLoad(o.start||'',false);setTimeout(()=>$('#pkList').focus(),50)}
+function pkClose(){$('#scrimPick').classList.remove('show')}
+async function pkLoad(p,push=true){const d=await api('/api/browse?path='+encodeURIComponent(p||'')+'&exts='+encodeURIComponent(PK.mode==='dir'?'':PK.exts)+'&hidden='+($('#pkHidden').checked?1:0));
+  if(push&&PK.path&&PK.path!==d.path)PK.hist.push(PK.path);PK.path=d.path;PK.parent=d.parent;PK.items=d.items;PK.places=d.places;PK.sel=null;$('#pkSearch').value='';pkRender()}
+function pkUp(){if(PK.parent)pkLoad(PK.parent)}
+function pkBack(){const p=PK.hist.pop();if(p)pkLoad(p,false)}
+function pkRender(){const home=PK.places[0]?.path||'',q=$('#pkSearch').value.toLowerCase();
+  const rel=PK.path.startsWith(home)?PK.path.slice(home.length).split('/').filter(Boolean):[];let acc=home;
+  $('#pkCrumbs').innerHTML=`<span class="c" data-p="${esc(home)}">⌂ Home</span>`+rel.map(x=>{acc+='/'+x;return `<span class="sep">›</span><span class="c" data-p="${esc(acc)}">${esc(x)}</span>`}).join('');
+  $('#pkCrumbs').querySelectorAll('.c').forEach(c=>c.onclick=e=>{e.stopPropagation();pkLoad(c.dataset.p)});
+  $('#pkSide').innerHTML=PK.places.map(pl=>`<div class="${pl.path===PK.path?'on':''}" data-p="${esc(pl.path)}">${pl.name==='Home'?'⌂':'📁'} ${esc(pl.name)}</div>`).join('');
+  $('#pkSide').querySelectorAll('div').forEach(d=>d.onclick=()=>pkLoad(d.dataset.p));
+  const items=PK.items.filter(i=>(PK.mode!=='dir'||i.dir)&&(!q||i.name.toLowerCase().includes(q)));
+  $('#pkList').innerHTML=`<div class="pk-row pk-head"><span>Name</span><span>Size</span><span>Modified</span></div>`+(items.length?items.map((i,k)=>`<div class="pk-row" data-k="${k}"><span class="nm">${i.dir?'📁':(/\.(usd[azc]?|usdz)$/i.test(i.name)?'🧊':'📄')} ${esc(i.name)}</span><span class="sub">${i.dir?'—':fmtSize(i.size)}</span><span class="sub">${fmtDate(i.mtime)}</span></div>`).join(''):`<div class="empty">${PK.mode==='dir'?'No sub-folders here':'Nothing to show'}</div>`);
+  PK.view=items;$('#pkList').querySelectorAll('.pk-row[data-k]').forEach(r=>{const it=items[+r.dataset.k];r.onclick=()=>pkSelect(it);r.ondblclick=()=>{if(it.dir)pkLoad(it.path);else{PK.sel=it;pkChoose()}}});pkSelLabel()}
+function pkSelect(it){PK.sel=it;$('#pkList').querySelectorAll('.pk-row[data-k]').forEach(r=>r.classList.toggle('sel',PK.view[+r.dataset.k]===it));pkSelLabel()}
+function pkSelLabel(){$('#pkSel').textContent=PK.sel?PK.sel.path:(PK.mode==='dir'?PK.path:'');$('#pkOk').disabled=PK.mode==='file'&&!(PK.sel&&!PK.sel.dir)&&!(PK.sel&&PK.sel.dir)}
+function pkChoose(){if(PK.mode==='dir'){const p=PK.sel&&PK.sel.dir?PK.sel.path:PK.path;pkClose();PK.cb&&PK.cb(p);return}
+  if(PK.sel&&PK.sel.dir){pkLoad(PK.sel.path);return}if(PK.sel){const p=PK.sel.path;pkClose();PK.cb&&PK.cb(p)}}
+function pkEditPath(e){if(e.target.tagName==='INPUT')return;const c=$('#pkCrumbs');c.innerHTML=`<input id="pkPathIn" value="${esc(PK.path)}">`;const i=$('#pkPathIn');i.focus();i.select();
+  i.onkeydown=ev=>{if(ev.key==='Enter'){pkLoad(i.value.trim())}else if(ev.key==='Escape'){ev.stopPropagation();pkRender()}};i.onblur=()=>pkRender()}
+async function pkNewFolder(){const n=prompt('Name for the new folder');if(!n)return;const r=await api('/api/mkdir',{path:PK.path,name:n.trim()});if(r.error){toast(r.error);return}pkLoad(r.path)}
+document.addEventListener('keydown',e=>{if(!$('#scrimPick').classList.contains('show'))return;if(document.activeElement.tagName==='INPUT'&&document.activeElement.id!=='pkSearch')return;
+  if(e.key==='Escape'){e.stopImmediatePropagation();pkClose();return}
+  const v=PK.view||[];let k=v.indexOf(PK.sel);
+  if(e.key==='ArrowDown'){e.preventDefault();pkSelect(v[Math.min(v.length-1,k+1)])}else if(e.key==='ArrowUp'){e.preventDefault();pkSelect(v[Math.max(0,k-1)])}
+  else if(e.key==='Enter'){if(document.activeElement.id==='pkSearch'&&!PK.sel&&v[0])pkSelect(v[0]);if(PK.sel&&PK.sel.dir)pkLoad(PK.sel.path);else if(PK.sel||PK.mode==='dir')pkChoose()}
+  else if(e.key==='Backspace'&&document.activeElement.id!=='pkSearch'){e.preventDefault();pkUp()}},true);
+function toggleBrowse(){const cur=$('#fScene').value.trim();openPicker({mode:'file',exts:'hip,hipnc,hiplc,usd,usda,usdc,usdz',start:cur?cur.replace(/\/[^\/]*$/,''):'',cb:pick})}
+function pickOut(){openPicker({mode:'dir',start:$('#fOutDir').value.trim()||$('#fScene').value.replace(/\/[^\/]*$/,''),cb:p=>{$('#fOutDir').value=p;outChanged()}})}
+
+/* ---------- output naming ---------- */
+const FRE=/\$F\d?|\$FF/;let nameTouched=false,exT=null;
+function fixName(){let n=$('#fOutName').value.trim()||'render.exr';const pad=$('#fPad').value;
+  if(FRE.test(n))n=n.replace(/\$F\d?|\$FF/g,'$F'+pad);else{const i=n.lastIndexOf('.');n=i>0?n.slice(0,i)+'.$F'+pad+n.slice(i):n+'.$F'+pad+'.exr'}
+  $('#fOutName').value=n;nameTouched=true;outChanged()}
+function padChanged(){if(FRE.test($('#fOutName').value))fixName()}
+function defName(r){let n=((r&&r.raw)||'').split('/').pop()||'render.$F4.exr';if(!FRE.test(n)){const i=n.lastIndexOf('.');n=i>0?n.slice(0,i)+'.$F4'+n.slice(i):n+'.$F4.exr'}return n}
+function outChanged(){const od=($('#fOutDir').value||'').trim().replace(/\/$/,''),nm=($('#fOutName').value||'').trim(),u=isUsd(),r=curRop(),el=$('#nameCheck');
+  const showName=u||!!od;$('#nameRow').style.display=showName?'':'none';let h='',info='—';
+  if(showName){
+    if(u&&!od)h='<span style="color:var(--red)">Choose an output folder.</span>';
+    else if(!nm)h='<span style="color:var(--red)">Enter a file name.</span>';
+    else if(!FRE.test(nm))h='<span style="color:var(--red)">✗ No frame number — every frame would overwrite the same file.</span> <button class="btn sm" onclick="fixName()">Add .$F'+$('#fPad').value+'</button>';
+    else{const f=+$('#fF1').value||1,ex=[f,f+1].map(x=>nm.replace(/\$F(\d?)/g,(m,d)=>String(x).padStart(+d||0,'0')).replace(/\$FF/g,x));
+      h=`<span style="color:var(--green)">✓ Frames will be named ${esc(ex.join(', '))} …</span>`;
+      clearTimeout(exT);if(od)exT=setTimeout(async()=>{const x=await api('/api/existing?dir='+encodeURIComponent(od)+'&name='+encodeURIComponent(nm));
+        if(x.count)$('#nameCheck').innerHTML+=`<div style="color:var(--amber);margin-top:4px">⚠ ${x.count} file${x.count==1?'':'s'} in that folder already match (${esc(x.files.slice(0,3).join(', '))}…) and will be overwritten.</div>`},350)}
+    info=od&&nm?esc(od+'/'+nm):'—'}
+  else if(r){if(r.hasFrame===false)h='<span style="color:var(--red)">✗ This node’s own output has no frame number — every frame would overwrite the same file. Choose an output folder above and give the files a name with $F4.</span>';
+    info=r.dir?`${esc(r.dir)}<br><span class="sub">${esc(r.glob)}</span>`:'<span class="sub">This node decides its own output. It will be shown on the job once frames appear.</span>'}
+  el.innerHTML=h;$('#outInfo').innerHTML=info}
+function ropChanged(){const r=curRop();if(r&&!nameTouched&&!isUsd())$('#fOutName').value=defName(r);outChanged()}
+function useOut(p){$('#fOutDir').value=p;outChanged()}
+
+/* submit sheet */
+let DET={rops:[]}, BR=null;
+function openSubmit(){$('#scrimSubmit').classList.add('show');setMode();$('#submitErr').textContent='';
+  $('#fHfs').innerHTML=(S?.hfs||[]).map(h=>{const n=(S.hfsHosts?.[h]||[]).length,m=(S.workers||[]).filter(w=>w.live).length;return `<option value="${h}">${h}${n&&m&&n<m?` — only ${n} of ${m} machines`:''}</option>`}).join(''); const a=[...$('#fHfs').options].find(o=>o.text.includes('21.0'));if(a)a.selected=true;summ()}
+function pick(p){$('#fScene').value=p;$('#browser').style.display='none';if(!$('#fName').value)$('#fName').value=p.split('/').pop().replace(/\.[^.]+$/,'');sceneChanged();detect()}
+const isUsd=()=>/\.(usd|usda|usdc|usdz)$/i.test(($('#fScene').value||'').trim());
+function setMode(){const u=isUsd();['#ropBox','#licRow'].forEach(i=>$(i).style.display=u?'none':'');$('#usdBox').style.display=u?'':'none';$('#outLbl').innerHTML=u?'Output folder <span class="sub">(frames render on each machine’s local disk, are checked, then copied here)</span>':'Output folder <span class="sub">(optional — empty uses the scene’s own)</span>';outChanged()}
+let USD=null;
+async function usdDetect(){const sc=$('#fScene').value.trim();USD=null;$('#preflight').innerHTML='<span class="sub">Checking layers and textures…</span>';
+  const b=$('#btnDetect');$('#detectMsg').textContent='Reading the USD headless…';
+  const d=await api('/api/usd-info',{scene:sc});$('#detectMsg').className='msg';
+  if(d.error){$('#detectMsg').textContent=d.error;$('#detectMsg').className='msg err';$('#preflight').innerHTML='';return}
+  USD=d;{const o=[...$('#fHfs').options].find(o=>o.text.startsWith('hfs22')&&!o.text.includes('only'));if(o)o.selected=true}if(d.range&&d.range[1]>=d.range[0]){$('#fF1').value=Math.round(d.range[0]);$('#fF2').value=Math.round(d.range[1])}
+  {const i=d.defaultOut.lastIndexOf('/');if(!$('#fOutDir').value)$('#fOutDir').value=d.defaultOut.slice(0,i);if(!nameTouched||!$('#fOutName').value)$('#fOutName').value=defName({raw:d.defaultOut});}outChanged();
+  $('#detectMsg').textContent=`${d.layers.length} layer${d.layers.length==1?'':'s'}, ${d.assets.length} asset file${d.assets.length==1?'':'s'}, ${d.cameras.length} camera${d.cameras.length==1?'':'s'}. Stage range ${d.range[0]}–${d.range[1]}.`;
+  const bad=[...d.missing.map(m=>`✗ missing: ${m.path}`),...d.unreachable.map(m=>`✗ not reachable from the farm: ${m.path}`)];
+  $('#preflight').innerHTML=bad.length?`<div style="color:#ff453a">${bad.map(esc).join('<br>')}</div><div class="sub" style="margin-top:6px">Submitting is blocked until these are fixed.</div>`:`<span style="color:#30d158">✓ All ${d.layers.length} layers and ${d.assets.length} textures were found and are reachable from every machine.</span>`;summ()}
+function sceneChanged(){DET={rops:[]};USD=null;nameTouched=false;$('#fOutName').value='';setMode();$('#fRop').innerHTML='<option value="">Press “Find nodes” →</option>';$('#detectMsg').textContent='';$('#outInfo').textContent='Choose a render node to see where the frames will go.'}
+async function detect(){const sc=$('#fScene').value.trim();if(!sc)return;if(isUsd())return usdDetect();const b=$('#btnDetect');b.disabled=true;b.textContent='Reading…';$('#detectMsg').textContent='Opening the scene headless — this takes 10–30 seconds…';
+  DET=await api('/api/detect',{scene:sc,f1:+$('#fF1').value||1});b.disabled=false;b.textContent='Find nodes';
+  if(DET.error){$('#detectMsg').textContent=DET.error;$('#detectMsg').className='msg err';return}$('#detectMsg').className='msg';
+  $('#fRop').innerHTML=DET.rops.map((r,i)=>`<option value="${i}">${esc(r.path)} (${esc(r.type)})</option>`).join('')||'<option value="">No render nodes found</option>';
+  $('#detectMsg').textContent=DET.rops.length?`${DET.rops.length} render node${DET.rops.length==1?'':'s'} found. Scene frame range ${DET.range[0]}–${DET.range[1]}.`:'No render nodes found in /out or /stage.';
+  if(DET.range){$('#fF1').value=DET.range[0];$('#fF2').value=DET.range[1]} ropChanged();summ()}
+function curRop(){return DET.rops[+$('#fRop').value]}
+function summ(){const f1=+$('#fF1').value,f2=+$('#fF2').value,st=Math.max(1,+$('#fStep').value||1),ch=Math.max(1,+$('#fChunk').value||1);
+  const n=Math.max(0,Math.floor((f2-f1)/st)+1),t=Math.ceil(n/ch),m=(S?.workers||[]).filter(w=>w.state!=='No worker').length;
+  $('#summ').textContent=n?`${n} frame${n==1?'':'s'} → ${t} task${t==1?'':'s'}, shared across ${m} machine${m==1?'':'s'}.`:'';}
+async function submitJob(){const e=$('#submitErr');e.textContent='';
+  if(isUsd()){if(!USD){e.textContent='Choose the USD file and let the check finish first.';return}
+    if(!($('#fOutDir').value||'').trim()||!FRE.test($('#fOutName').value)){e.textContent='Choose an output folder and a file name that contains $F4.';return}
+    const b=$('#btnSubmit');b.disabled=true;b.textContent='Checking & submitting…';
+    const res=await api('/api/submit',{kind:'usd',scene:$('#fScene').value.trim(),usdOut:(($('#fOutDir').value||'').trim().replace(/\/$/,'')+'/'+($('#fOutName').value||'').trim()),f1:+$('#fF1').value,f2:+$('#fF2').value,step:+$('#fStep').value||1,chunk:+$('#fChunk').value||1,
+      name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,suspended:$('#fSusp').checked,engine:$('#fEngine').value,samples:+$('#fSamples').value||0,threads:+$('#fThreads').value||0,res:$('#fRes').value.trim(),timeout:(+$('#fTimeout').value||0)*60});
+    b.disabled=false;b.textContent='Submit';if(res.error){e.textContent=res.error;if(res.preflight)usdDetect();return}closeSheets();toast('Sent to the farm');return}
+  const r=curRop();const od=($('#fOutDir').value||'').trim();
+  if(od&&!FRE.test($('#fOutName').value)){e.textContent='The file name needs a frame number such as $F4, otherwise every frame overwrites the same file.';return}
+  if(!od&&r&&r.hasFrame===false){e.textContent='This node’s own output has no frame number — set an output folder and a file name with $F4.';return}
+  if(!$('#fScene').value||!r){e.textContent='Choose a scene and a render node first.';return}
+  const b=$('#btnSubmit');b.disabled=true;b.textContent='Submitting…';
+  const res=await api('/api/submit',{scene:$('#fScene').value.trim(),rop:r.path,f1:+$('#fF1').value,f2:+$('#fF2').value,step:+$('#fStep').value||1,chunk:+$('#fChunk').value||1,
+    name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,renderLicense:$('#fLic').checked,suspended:$('#fSusp').checked,dir:r.dir,glob:r.glob,outDir:od,nameTpl:($('#fOutName').value||'').trim(),hasFrame:r.hasFrame,parm:r.parm,raw:r.raw,out:r.out});
+  b.disabled=false;b.textContent='Submit';
+  if(res.error){e.textContent=res.error;return}closeSheets();toast('Sent to the farm');}
+poll();
+</script></body></html>

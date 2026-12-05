@@ -1,0 +1,90 @@
+#!/usr/bin/python3
+"""On-screen status for a farm machine (shows on this machine's monitor).
+   farm-beacon identify   big flash with this machine's name for ~5 s
+   farm-beacon live       live panel: what this machine is rendering + how the work is split
+Press Esc, click the X, or double-click to close. It never grabs keyboard or mouse."""
+import sys, os, json, time, socket, tkinter as tk
+from tkinter import font as tkfont
+
+mode = sys.argv[1] if len(sys.argv) > 1 else "live"
+ME = socket.gethostname().split(".")[0]
+STATE = os.path.expanduser("~/.farm/state.json")
+BG, FG, DIM, BLUE, GREEN, PURPLE, CARD = "#111114", "#f5f5f7", "#9a9aa3", "#0a84ff", "#30d158", "#bf5af2", "#1c1c21"
+COLORS = [BLUE, PURPLE, "#ff9f0a", "#ff453a", GREEN]
+
+root = tk.Tk()
+root.title(f"Render farm - {ME}")
+root.attributes("-topmost", True)
+root.bind("<Escape>", lambda e: root.destroy())
+root.bind("<Double-Button-1>", lambda e: root.destroy())
+sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+def font(sz, bold=False):
+    return tkfont.Font(family="Cantarell", size=sz, weight="bold" if bold else "normal")
+
+
+if mode == "identify":
+    root.overrideredirect(True); root.geometry(f"{sw}x{sh}+0+0"); root.configure(bg=BLUE)
+    tk.Label(root, text=ME, bg=BLUE, fg="white", font=font(max(60, sw // 14), True)).pack(expand=True)
+    tk.Label(root, text="This machine is part of your render farm", bg=BLUE, fg="#dbeaff", font=font(max(18, sw // 70))).pack(pady=(0, sh // 4))
+    root.after(5000, root.destroy)
+    root.mainloop(); sys.exit(0)
+
+# ---- live panel
+W, Hh = int(sw * 0.62), int(sh * 0.66)
+root.overrideredirect(True); root.geometry(f"{W}x{Hh}+{(sw - W) // 2}+{(sh - Hh) // 2}"); root.configure(bg=BG)
+head = tk.Frame(root, bg=BG); head.pack(fill="x", padx=36, pady=(28, 6))
+title = tk.Label(head, text=ME, bg=BG, fg=FG, font=font(max(34, W // 22), True)); title.pack(side="left")
+x = tk.Label(head, text="✕", bg=BG, fg=DIM, font=font(22), cursor="hand2"); x.pack(side="right"); x.bind("<Button-1>", lambda e: root.destroy())
+state_lbl = tk.Label(root, text="", bg=BG, fg=DIM, font=font(max(16, W // 55)), anchor="w"); state_lbl.pack(fill="x", padx=36)
+job_lbl = tk.Label(root, text="", bg=BG, fg=FG, font=font(max(22, W // 38), True), anchor="w"); job_lbl.pack(fill="x", padx=36, pady=(18, 2))
+fr_lbl = tk.Label(root, text="", bg=BG, fg=BLUE, font=font(max(18, W // 48)), anchor="w"); fr_lbl.pack(fill="x", padx=36)
+bar = tk.Canvas(root, height=26, bg=CARD, highlightthickness=0); bar.pack(fill="x", padx=36, pady=(18, 4))
+pct_lbl = tk.Label(root, text="", bg=BG, fg=DIM, font=font(max(14, W // 65)), anchor="w"); pct_lbl.pack(fill="x", padx=36)
+tk.Label(root, text="WORKLOAD SPLIT", bg=BG, fg=DIM, font=font(max(11, W // 90), True), anchor="w").pack(fill="x", padx=36, pady=(26, 4))
+split = tk.Canvas(root, height=34, bg=CARD, highlightthickness=0); split.pack(fill="x", padx=36)
+legend = tk.Label(root, text="", bg=BG, fg=FG, font=font(max(13, W // 75)), anchor="w", justify="left"); legend.pack(fill="x", padx=36, pady=(8, 0))
+foot = tk.Label(root, text="Esc or double-click to close", bg=BG, fg="#55555c", font=font(11)); foot.pack(side="bottom", pady=12)
+
+
+def tick():
+    try:
+        s = json.load(open(STATE))
+    except Exception:
+        s = None
+    if not s or time.time() - s.get("ts", 0) > 20:
+        state_lbl.config(text="Waiting for farm data…"); root.after(1500, tick); return
+    w = s["workers"].get(ME, {})
+    rend = w.get("rendering") or []
+    st = w.get("state", "Offline")
+    state_lbl.config(text=f"{st}   ·   load {w.get('load', '?')}", fg=GREEN if st == "Rendering" else DIM)
+    if rend:
+        r = rend[0]
+        job_lbl.config(text=r["job"], fg=FG); fr_lbl.config(text=f"Rendering frame{'s' if '-' in r['frames'] else ''} {r['frames']}   {r.get('progress', '')}")
+    else:
+        job_lbl.config(text="Idle", fg=DIM); fr_lbl.config(text="Waiting for work")
+    # active job progress
+    bar.delete("all"); bw = bar.winfo_width()
+    j = next((j for j in reversed(s["jobs"]) if rend and j["name"] == rend[0]["job"]), (s["jobs"][-1] if s["jobs"] else None))
+    if j and j["total"]:
+        f = j["done"] / j["total"]; bar.create_rectangle(0, 0, bw * f, 26, fill=BLUE, width=0)
+        pct_lbl.config(text=f"{j['name']}: {j['done']}/{j['total']} tasks   ({int(f * 100)}%)")
+    else:
+        pct_lbl.config(text="")
+    # split bar
+    split.delete("all"); sw_ = split.winfo_width(); tot = sum(v["done"] for v in s["split"].values()) or 0
+    names = sorted(set(list(s["workers"].keys()) + list(s["split"].keys())))
+    lines, xx = [], 0
+    for i, n in enumerate(names):
+        d = s["split"].get(n, {}).get("done", 0); c = COLORS[i % len(COLORS)]
+        if tot:
+            seg = sw_ * d / tot; split.create_rectangle(xx, 0, xx + seg, 34, fill=c, width=0); xx += seg
+        pc = int(100 * d / tot) if tot else 0
+        lines.append(f"● {n}{'  (this machine)' if n == ME else ''}:  {d} tasks  ·  {pc}%")
+    legend.config(text="\n".join(lines))
+    root.after(1500, tick)
+
+
+root.after(300, tick)
+root.mainloop()

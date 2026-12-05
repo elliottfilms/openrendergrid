@@ -1,0 +1,10 @@
+#!/bin/bash
+# Verifies every registered machine can take render jobs. Run after signing in elsewhere.
+HFS=${1:-/opt/hfs21.0.700}; ok=0; n=0
+M=$HOME/.farm/.checkmark.$$; touch "$M"
+for h in $($HOME/.farm/bin/farm-hosts | awk '{print $1}'); do
+  n=$((n+1)); printf '%-10s ' "$h"
+  out=$(ssh "$h" "[ -f $M ] && echo home-shared; [ -x $HFS/bin/hrender ] && echo hfs-ok; nvidia-smi -L >/dev/null 2>&1 && echo gpu-ok; cd $HFS && source ./houdini_setup_bash >/dev/null 2>&1 && hython -c 'import hou' >/dev/null 2>&1 && echo hython-ok" 2>&1)
+  rc=$?; echo "$out" | tr '\n' ' '
+  if [ $rc -eq 0 ] && grep -q home-shared <<<"$out" && grep -q hfs-ok <<<"$out" && grep -q hython-ok <<<"$out"; then echo "=> READY"; ok=$((ok+1)); else echo "=> PROBLEM"; fi
+done; rm -f "$M"; echo "$ok/$n machines ready"

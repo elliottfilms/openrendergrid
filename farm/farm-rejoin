@@ -1,0 +1,4 @@
+#!/bin/bash
+# Put the machines back on the farm (undo farm-release).
+rm -f ~/.farm/auto_join_off
+exec $HOME/.farm/bin/farm-up

@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+"""Per-machine guard: stops this machine's farm worker while someone is using it, restarts it when they stop.
+Opt-in: only runs while ~/.farm/idle_guard_on exists. Writes ~/.farm/yielded/<host> so auto-join does not undo it.
+Start (per machine):  ~/.farm/bin/farm-svc start guard      Stop:  ~/.farm/bin/farm-svc stop guard"""
+import os, socket, subprocess, sys, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import farm_idle
+
+FARM = os.path.expanduser("~/.farm")
+HOST = socket.gethostname().split(".")[0]
+FLAG, YIELD = f"{FARM}/idle_guard_on", f"{FARM}/yielded/{HOST}"
+os.makedirs(f"{FARM}/yielded", exist_ok=True)
+
+
+def svc(action):
+    subprocess.run([f"{FARM}/bin/farm-svc", action, "worker"], capture_output=True, timeout=60)
+
+
+def main():
+    g = farm_idle.Guard(farm_idle.load_config())
+    g.yielded = os.path.exists(YIELD)
+    while True:
+        if not os.path.exists(FLAG):
+            if os.path.exists(YIELD):               # guard switched off while yielded: give the machine back to the farm
+                os.remove(YIELD); svc("start")
+            g.yielded = False
+        else:
+            act = g.step(farm_idle.get_idle_seconds(), time.localtime().tm_hour)
+            if act == "yield":
+                open(YIELD, "w").close(); svc("stop"); print(f"{time.strftime('%F %T')} yielded to user", flush=True)
+            elif act == "resume":
+                if os.path.exists(YIELD): os.remove(YIELD)
+                svc("start"); print(f"{time.strftime('%F %T')} resumed", flush=True)
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<shelfDocument>
+  <toolshelf name="render_farm" label="Render Farm">
+    <memberTool name="farm_send"/>
+    <memberTool name="farm_dashboard"/>
+    <memberTool name="farm_release"/>
+    <memberTool name="farm_rejoin"/>
+  </toolshelf>
+
+  <tool name="farm_send" label="Send to Farm" icon="ROP_geometry">
+    <helpText><![CDATA[Creates (or selects) the Farm Submit node in /out and points it at the selected render node. Set the options on the node, then press "Send to Farm".]]></helpText>
+    <script scriptType="python"><![CDATA[import farmtools
+farmtools.create_node()]]></script>
+  </tool>
+
+  <tool name="farm_dashboard" label="Farm Dashboard" icon="MISC_globe">
+    <helpText><![CDATA[Open the render farm web dashboard in your browser (works from any machine).]]></helpText>
+    <script scriptType="python"><![CDATA[import farmtools
+farmtools.open_dashboard()]]></script>
+  </tool>
+
+  <tool name="farm_release" label="Release Machines" icon="BUTTONS_remove">
+    <helpText><![CDATA[Stop the farm workers on every signed-in machine so they are free for others. Nothing is logged out.]]></helpText>
+    <script scriptType="python"><![CDATA[import farmtools
+farmtools.release_all()]]></script>
+  </tool>
+
+  <tool name="farm_rejoin" label="Rejoin Machines" icon="BUTTONS_add">
+    <helpText><![CDATA[Put all signed-in machines back on the farm.]]></helpText>
+    <script scriptType="python"><![CDATA[import farmtools
+farmtools.rejoin_all()]]></script>
+  </tool>
+</shelfDocument>

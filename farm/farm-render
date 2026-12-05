@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Distribute Houdini frames across lab machines you are logged into.
+Usage: farm-render SCENE.hip[nc] -d /out/karma1 -f 1001 1240 [-i STEP] [--chunk 5]
+                   [--hfs /opt/hfs21.0.700] [--no-R] [--nice 10] [--dry-run]
+Machines come from ~/.farm/hosts (see farm-hosts). New machines that appear
+mid-render are picked up automatically; failed chunks are re-queued."""
+import argparse, os, queue, subprocess, shlex, threading, time, sys
+
+ap = argparse.ArgumentParser()
+ap.add_argument("scene"); ap.add_argument("-d", required=True, help="ROP path, e.g. /out/karma1")
+ap.add_argument("-f", nargs=2, type=int, required=True, metavar=("START", "END"))
+ap.add_argument("-i", type=int, default=1); ap.add_argument("--chunk", type=int, default=5)
+ap.add_argument("--hfs", default="/opt/hfs21.0.700"); ap.add_argument("--no-R", action="store_true")
+ap.add_argument("--nice", type=int, default=10); ap.add_argument("--dry-run", action="store_true")
+ap.add_argument("--hosts", nargs="*", help="override auto-detection")
+a = ap.parse_args()
+scene = os.path.abspath(a.scene)
+logdir = os.path.expanduser("~/.farm/logs/%s" % time.strftime("%Y%m%d-%H%M%S")); os.makedirs(logdir)
+
+frames = list(range(a.f[0], a.f[1] + 1, a.i))
+q = queue.Queue()
+for k in range(0, len(frames), a.chunk):
+    c = frames[k:k + a.chunk]; q.put((c[0], c[-1]))
+total = q.qsize(); done = []; lock = threading.Lock(); workers = {}; bad = {}
+
+def live_hosts():
+    if a.hosts: return a.hosts
+    out = subprocess.run([os.path.expanduser("~/.farm/bin/farm-hosts")], capture_output=True, text=True).stdout
+    return [l.split()[0] for l in out.splitlines() if l.strip()]
+
+def cmd(s, e):
+    r = "" if a.no_R else "-R "
+    inner = ("cd %s && source ./houdini_setup_bash >/dev/null 2>&1 && "
+             "nice -n %d hrender %s-e -f %d %d -i %d -d %s %s") % (
+             a.hfs, a.nice, r, s, e, a.i, shlex.quote(a.d), shlex.quote(scene))
+    return inner
+
+def work(h):
+    while True:
+        try: s, e = q.get_nowait()
+        except queue.Empty: return
+        c = cmd(s, e)
+        if a.dry_run:
+            print("[%s] ssh %s bash -lc %r" % (h, h, c)); with_ok = True
+            with lock: done.append((s, e))
+            continue
+        with open("%s/%s_%d-%d.log" % (logdir, h, s, e), "w") as lf:
+            rc = subprocess.run(["ssh", h, "bash", "-c", shlex.quote(c)], stdout=lf, stderr=subprocess.STDOUT).returncode
+        with lock:
+            if rc == 0:
+                done.append((s, e)); print("[%s] frames %d-%d ok  (%d/%d chunks)" % (h, s, e, len(done), total), flush=True)
+            else:
+                bad[h] = bad.get(h, 0) + 1; q.put((s, e))
+                print("[%s] frames %d-%d FAILED rc=%d (see %s)" % (h, s, e, rc, logdir), flush=True)
+                if bad[h] >= 2: print("[%s] dropped after repeated failures" % h); return
+
+print("log dir:", logdir, "| chunks:", total)
+while len(done) < total:
+    for h in live_hosts():
+        t = workers.get(h)
+        if bad.get(h, 0) < 2 and (t is None or not t.is_alive()) and not q.empty():
+            if t is None: print("+ using", h, flush=True)
+            workers[h] = threading.Thread(target=work, args=(h,), daemon=True); workers[h].start()
+    if not any(t.is_alive() for t in workers.values()) and (q.empty() or not live_hosts()):
+        if len(done) < total: print("no machines available; %d chunks left" % (total - len(done))); sys.exit(1)
+    time.sleep(3)
+print("done: all %d chunks rendered" % total)

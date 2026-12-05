@@ -1,0 +1,10 @@
+#!/bin/bash
+# Release every machine: stop workers + tunnels + on-screen panels on all signed-in machines, and stop auto-join
+# so they stay released. Running tasks are put back in the queue by Deadline. Nothing is logged out or closed.
+touch ~/.farm/auto_join_off
+ME=$(hostname -s); export SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-/run/user/$(id -u)/keyring/ssh}
+for h in $($HOME/.farm/bin/farm-hosts | awk '{print $1}'); do
+  c="pkill -u \$USER -f '^python3 .*/farm-beacon' ; $HOME/.farm/bin/farm-svc stop worker; $HOME/.farm/bin/farm-svc stop tunnel"
+  if [ "$h" = "$ME" ]; then bash -c "$c" >/dev/null 2>&1; else ssh -o BatchMode=yes -o ConnectTimeout=8 $h "$c" >/dev/null 2>&1; fi
+  echo "released $h"
+done

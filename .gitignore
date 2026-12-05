@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+dist/
+*.hipnc
+*.hip
+.env
+*.key
+id_*
+state.json
+jobmeta.json
+webhook

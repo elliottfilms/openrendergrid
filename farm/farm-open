@@ -1,0 +1,11 @@
+#!/bin/bash
+# Open the farm dashboard in the browser, from any machine.
+URL=http://127.0.0.1:8765
+if curl -s -m 2 -o /dev/null $URL/api/state; then exec xdg-open $URL >/dev/null 2>&1; fi
+DB=$(cat ~/.farm/dbhost 2>/dev/null || hostname -s); export SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-/run/user/$(id -u)/keyring/ssh}
+P=18765
+if ! curl -s -m 2 -o /dev/null http://127.0.0.1:$P/api/state; then
+  ssh -f -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=8 -L $P:127.0.0.1:8765 $DB 2>/dev/null || { echo "could not reach $DB"; exit 1; }
+  for i in 1 2 3 4 5 6 7 8; do curl -s -m 1 -o /dev/null http://127.0.0.1:$P/api/state && break; sleep 0.5; done
+fi
+exec xdg-open http://127.0.0.1:$P >/dev/null 2>&1

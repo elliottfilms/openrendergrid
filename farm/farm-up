@@ -1,0 +1,12 @@
+#!/bin/bash
+# Bring the farm up everywhere: database (on dbhost), tunnels, workers - as self-restarting user services.
+DBHOST=$(cat ~/.farm/dbhost 2>/dev/null || hostname -s); ME=$(hostname -s)
+export SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-/run/user/$(id -u)/keyring/ssh}
+S="ssh -o BatchMode=yes -o ConnectTimeout=8"
+run() { h=$1; shift; if [ "$h" = "$ME" ]; then bash -c "$*"; else $S "$h" "$*"; fi; }
+echo "== $DBHOST: database"; run $DBHOST "$HOME/.farm/bin/farm-svc start mongod"
+for h in $($HOME/.farm/bin/farm-hosts | awk '{print $1}'); do
+  echo "== $h"; [ "$h" != "$DBHOST" ] && run $h "$HOME/.farm/bin/farm-svc start tunnel"
+  run $h "$HOME/.farm/bin/farm-svc start worker"
+done
+echo "== $DBHOST: web UI"; run $DBHOST "$HOME/.farm/bin/farm-svc start ui"
