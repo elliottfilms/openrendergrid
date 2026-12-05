@@ -1,7 +1,9 @@
 #!/bin/bash
-# Wrapper so Houdini's Deadline Scheduler TOP (which starts deadlinecommand with an EMPTY environment) finds our user-level Deadline.
-export HOME=${HOME:-$(getent passwd "$(id -u)" | cut -d: -f6)}
-T=$HOME/Thinkbox/Deadline10
+# Wrapper so Houdini's Deadline Scheduler TOP (which starts deadlinecommand with an EMPTY environment, possibly as fake-root
+# inside a farm worker) finds our user-level Deadline. The home folder is derived from this file's own location.
+H=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)
+export HOME=$H
+T=$H/Thinkbox/Deadline10
 export DEADLINE_CONFIG_FILE=$T/deadline.ini DEADLINE_LOG_PATH=$T/logs DEADLINE_LOCAL_USER_PATH=$T/local DEADLINE_SYSTEM_PATH=$T/system DEADLINE_ROAMING_USER_PATH=$T/roaming
 export PATH=${PATH:-/usr/bin:/bin}
 exec $T/bin/deadlinecommand "$@"

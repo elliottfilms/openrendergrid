@@ -33,7 +33,7 @@ def inspect(hip):
     print("JSON" + json.dumps({"topnets": out, "version": hou.applicationVersionString()}))
 
 
-def cook(hip, target, clean=False, spread=False):
+def cook(hip, target, clean=False, spread=False, hosts=""):
     if spread:   # Deadline Scheduler TOP: its deadlinecommand starts with an empty env, so point it at our wrapper
         os.environ["DEADLINE_PATH"] = os.path.expanduser("~/.farm/dlwrap")
     load(hip); n = hou.node(target)
@@ -42,6 +42,13 @@ def cook(hip, target, clean=False, spread=False):
     out_nodes = [n] if n is not net else [c for c in net.children() if c.isDisplayFlagSet()] or [c for c in net.children() if "scheduler" not in c.type().name()][-1:]
     if spread and not [c for c in net.children() if c.type().name() == "deadlinescheduler"]:
         print("[farm-tops] WARNING: no Deadline Scheduler node in this TOP network - work will cook on this machine only")
+    if spread and hosts:     # only machines that have the same Houdini as this cook (the PDG job runs THIS version's hython)
+        for sch in [c for c in net.children() if c.type().name() == "deadlinescheduler"]:
+            for pre in ("deadline_machine_list", "deadline_machinelist", "deadline_mqmachinelist"):
+                if sch.parm(pre): sch.parm(pre).set(hosts)
+            for pre in ("deadline_machine_list_black", "deadline_machinelistblack", "deadline_mqmachinelistblack"):
+                if sch.parm(pre): sch.parm(pre).set(0)
+        print(f"[farm-tops] work items limited to machines with this Houdini: {hosts}", flush=True)
     t0 = time.time(); bad = 0
     for o in out_nodes:
         print(f"[farm-tops] cooking {o.path()}", flush=True)
@@ -64,5 +71,5 @@ def cook(hip, target, clean=False, spread=False):
 if __name__ == "__main__":
     a = sys.argv[1:]
     if len(a) >= 2 and a[0] == "inspect": inspect(a[1])
-    elif len(a) >= 3 and a[0] == "cook": cook(a[1], a[2], "--clean" in a, "--spread" in a)
+    elif len(a) >= 3 and a[0] == "cook": cook(a[1], a[2], "--clean" in a, "--spread" in a, a[a.index("--hosts") + 1] if "--hosts" in a else "")
     else: print(__doc__); sys.exit(2)

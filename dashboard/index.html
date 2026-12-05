@@ -331,9 +331,11 @@ let USD=null;
 async function topsDetect(){const b=$('#btnDetect');b.disabled=true;b.textContent='Reading…';$('#detectMsg').textContent='Opening the scene headless and listing TOP nodes — 10–30 seconds…';
   const d=await api('/api/tops-info',{scene:$('#fScene').value.trim()});b.disabled=false;b.textContent='Find nodes';
   if(d.error){$('#detectMsg').textContent=d.error;$('#detectMsg').className='msg err';return}$('#detectMsg').className='msg';
-  DET={rops:[]};d.topnets.forEach(n=>n.nodes.filter(x=>!x.isScheduler).forEach(x=>DET.rops.push({path:n.path+'/'+x.name,type:x.type,items:x.items})));
-  $('#fRop').innerHTML=DET.rops.map((r,i)=>`<option value="${i}">${esc(r.path)} (${esc(r.type)}${r.items?', '+r.items+' items':''})</option>`).join('')||'<option value="">No TOP nodes found</option>';
-  $('#detectMsg').textContent=DET.rops.length?`${DET.rops.length} TOP node${DET.rops.length==1?'':'s'}. Pick the last node of the chain to cook it and everything upstream.`:'No TOP networks found in this scene.'}
+  DET={rops:[]};d.topnets.forEach(n=>{const ns=n.nodes.filter(x=>!x.isScheduler),used=new Set(ns.flatMap(x=>x.inputs));
+    /* the end of a chain is the node nothing else feeds - cooking it runs everything upstream; list those first and pre-select */
+    ns.sort((a,b)=>(used.has(a.name)?1:0)-(used.has(b.name)?1:0)).forEach(x=>DET.rops.push({path:n.path+'/'+x.name,type:x.type,items:x.items,end:!used.has(x.name)}))});
+  $('#fRop').innerHTML=DET.rops.map((r,i)=>`<option value="${i}">${r.end?'★ END OF CHAIN — ':'upstream only — '}${esc(r.path)} (${esc(r.type)}${r.items?', '+r.items+' items':''})</option>`).join('')||'<option value="">No TOP nodes found</option>';
+  $('#detectMsg').textContent=DET.rops.length?`${DET.rops.length} TOP node${DET.rops.length==1?'':'s'}. Pick a ★ END OF CHAIN node: cooking a node also cooks everything upstream of it, but not what comes after.`:'No TOP networks found in this scene.'}
 async function usdDetect(){const sc=$('#fScene').value.trim();USD=null;$('#preflight').innerHTML='<span class="sub">Checking layers and textures…</span>';
   const b=$('#btnDetect');$('#detectMsg').textContent='Reading the USD headless…';
   const d=await api('/api/usd-info',{scene:sc});$('#detectMsg').className='msg';

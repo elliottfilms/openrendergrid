@@ -489,6 +489,13 @@ def _whitelist(hfs):
     return ["-prop", "Whitelist=" + ",".join(have)] if have and live and set(live) - set(have) else []
 
 
+def _spread_hosts(hfs):
+    """' --hosts a,b,c' = live machines that have this Houdini version (a PDG job fails on a machine without it)."""
+    have = set(hfs_hosts().get(hfs, [])); live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
+    ok = sorted(h for h in live if h in have)
+    return " --hosts " + ",".join(ok) if ok else ""
+
+
 def tops_info(hip):
     if not (under_home(hip) and os.path.isfile(hip)): return {"error": "Choose a .hip file inside your home folder."}
     hfs = (hfs_versions() or ["hfs22.0.466"])[0]
@@ -507,7 +514,7 @@ def submit_tops(p):
     hfs = p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
     if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
     name = p.get("name") or "TOPs " + os.path.basename(hip)
-    cmdline = _hfs_prefix(hfs, int(p.get("nice", 0))) + f"hython {FARM}/bin/farm-tops cook {shlex.quote(hip)} {shlex.quote(node)}" + (" --clean" if p.get("clean") else "") + (" --spread" if p.get("spread") else "")
+    cmdline = _hfs_prefix(hfs, int(p.get("nice", 0))) + f"hython {FARM}/bin/farm-tops cook {shlex.quote(hip)} {shlex.quote(node)}" + (" --clean" if p.get("clean") else "") + (" --spread" + _spread_hosts(hfs) if p.get("spread") else "")
     args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % cmdline, "-frames", "1", "-chunksize", "1",
             "-priority", str(int(p.get("priority", 50))), "-name", name] + _whitelist(hfs)
     if p.get("suspended"): args += ["-initialstatus", "Suspended"]
