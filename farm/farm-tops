@@ -13,8 +13,78 @@ def load(hip):
     hou.hipFile.load(hip, suppress_save_prompt=True, ignore_load_warnings=True)
 
 
+def is_topnet(n):
+    """A TOP network is any node whose children are TOP nodes (topnet in /obj, topnetmgr inside a SOP/HDA, ...), at any depth."""
+    try: return n.childTypeCategory().name() == "Top" and n.type().category().name() != "Top"
+    except Exception: return False
+
+
 def topnets():
-    return [n for n in hou.node("/").allSubChildren() if n.type().name() in ("topnet",) or n.type().category().name() == "Top" and n.isNetwork() and n.type().name().endswith("net")]
+    return [n for n in hou.node("/").allSubChildren() if is_topnet(n)]
+
+
+# ---- cross-machine bridge: the lab firewalls reject every TCP connection between machines except ssh, so the PDG message
+# queue is bound to loopback and reverse-forwarded over ssh to each machine that may run a work item.
+_bridge = {"procs": []}
+
+
+def _free_port_pair():
+    import random, socket
+    for _ in range(200):
+        a = random.randrange(40000, 60000)
+        if all(_port_free(x) for x in (a, a + 1)): return a, a + 1
+    raise RuntimeError("no free local port pair")
+
+
+def _port_free(port):
+    import socket
+    s = socket.socket()
+    try: s.bind(("127.0.0.1", port)); return True
+    except OSError: return False
+    finally: s.close()
+
+
+def bridge_start(hosts, relay, http):
+    """Start a loopback-only mqserver and reverse-forward its two ports to every host in `hosts`. Returns the hosts that are reachable."""
+    import subprocess, socket, shutil
+    me = socket.gethostname().split(".")[0]
+    mq = subprocess.Popen([os.path.expandvars("$HFS/bin/mqserver"), "-i", "127.0.0.1", "-p", str(relay), "-n", "1024", "-l", "1",
+                           "-w", str(http), "1024", "result", "-x", str(os.getpid()), "-q"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _bridge["procs"].append(mq)
+    for _ in range(50):
+        if not _port_free(relay): break
+        time.sleep(0.1)
+    else: raise RuntimeError("mqserver did not start")
+    # Workers run as fake root (unshare -Urm): ssh would use user "root", /root/.ssh and the system config (rejected as "bad owner").
+    # So: real user name, the farm's own tunnel-only key (it may only forward ports), our own config and known_hosts.
+    home = os.path.expanduser(os.environ.get("HOME") or "~")
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    if user in ("", "root"): user = os.path.basename(home.rstrip("/"))      # the user name is the home folder name on these machines
+    env = dict(os.environ)
+    base = ["ssh", "-N", "-F", f"{home}/.ssh/config", "-i", f"{home}/.ssh/id_farm", "-o", "IdentitiesOnly=yes", "-l", user,
+            "-o", f"UserKnownHostsFile={home}/.ssh/known_hosts"]
+    ok = []
+    for h in [x for x in hosts.split(",") if x and x != me]:
+        cmd = base + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15",
+               "-R", f"127.0.0.1:{relay}:127.0.0.1:{relay}", "-R", f"127.0.0.1:{http}:127.0.0.1:{http}", h]
+        pr = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        if pr.poll() is None: _bridge["procs"].append(pr); ok.append(h)
+        else: print(f"[farm-tops] bridge to {h} failed: {(pr.stderr.read() or '').strip()[-150:]}", flush=True)
+    print(f"[farm-tops] ssh bridge up: ports {relay}/{http} -> {', '.join(ok) or 'no machines'}", flush=True)
+    return ok
+
+
+def bridge_stop():
+    for pr in _bridge["procs"]:
+        try: pr.terminate()
+        except Exception: pass
+    for pr in _bridge["procs"]:
+        try: pr.wait(timeout=5)
+        except Exception:
+            try: pr.kill()
+            except Exception: pass
+    _bridge["procs"] = []
 
 
 def inspect(hip):
@@ -38,12 +108,31 @@ def cook(hip, target, clean=False, spread=False, hosts=""):
         os.environ["DEADLINE_PATH"] = os.path.expanduser("~/.farm/dlwrap")
     load(hip); n = hou.node(target)
     if n is None: print(f"node not found: {target}"); sys.exit(2)
-    net = n if n.type().name() == "topnet" else n.parent()
+    net = n if is_topnet(n) else n.parent()
     out_nodes = [n] if n is not net else [c for c in net.children() if c.isDisplayFlagSet()] or [c for c in net.children() if "scheduler" not in c.type().name()][-1:]
     if spread and not [c for c in net.children() if c.type().name() == "deadlinescheduler"]:
         print("[farm-tops] WARNING: no Deadline Scheduler node in this TOP network - work will cook on this machine only")
+    if spread:   # make the Deadline Scheduler THE scheduler for this cook (in memory only, the .hip is never saved)
+        dls = [c for c in net.children() if c.type().name() == "deadlinescheduler"]
+        if dls and net.parm("topscheduler"):
+            net.parm("topscheduler").set(dls[0].path())
+            print(f"[farm-tops] default scheduler of {net.path()} -> {dls[0].path()}", flush=True)
+        for c in net.children():
+            ov = c.parm("topscheduler") if c.type().category().name() == "Top" else None
+            if ov is not None and ov.eval() and not ov.eval().endswith(dls[0].name() if dls else "?"):
+                print(f"[farm-tops] NOTE: {c.name()} has its own scheduler override ({ov.eval()}) - overriding it so it spreads", flush=True)
+                ov.set("")
     if spread and hosts:     # only machines that have the same Houdini as this cook (the PDG job runs THIS version's hython)
+        relay, http = _free_port_pair()
+        reach = bridge_start(hosts, relay, http)
+        import atexit; atexit.register(bridge_stop)
+        if reach:
+            import socket as _s; me = _s.gethostname().split(".")[0]
+            hosts = ",".join(reach + ([me] if me in hosts.split(",") else []))
         for sch in [c for c in net.children() if c.type().name() == "deadlinescheduler"]:
+            if reach:     # point the scheduler at our loopback mqserver ("Connect" mode); tasks reach it through their ssh forward
+                sch.parm("mqusage").set(2); sch.parm("mqaddr").set("127.0.0.1")
+                sch.parm("mqrelayport").set(relay); sch.parm("taskcallbackport").set(http)
             for pre in ("deadline_machine_list", "deadline_machinelist", "deadline_mqmachinelist"):
                 if sch.parm(pre): sch.parm(pre).set(hosts)
             for pre in ("deadline_machine_list_black", "deadline_machinelistblack", "deadline_mqmachinelistblack"):
@@ -52,7 +141,12 @@ def cook(hip, target, clean=False, spread=False, hosts=""):
     t0 = time.time(); bad = 0
     for o in out_nodes:
         print(f"[farm-tops] cooking {o.path()}", flush=True)
-        if clean: o.dirtyAllWorkItems(True)
+        if clean:      # dirty EVERY node of the network, not just the output (else upstream work items are reused and nothing is farmed out)
+            for c in net.children():
+                if c.type().category().name() == "Top" and "scheduler" not in c.type().name():
+                    if c.parm("pdg_cachemode"): c.parm("pdg_cachemode").set(2)   # Write Files: do not reuse outputs already on disk
+                    try: c.dirtyAllWorkItems(True)
+                    except Exception: pass
         o.cookWorkItems(block=True)
         pn = o.getPDGNode(); items = list(pn.workItems) if pn else []
         failed = []

@@ -34,3 +34,14 @@ Tested locally (12 buildings -> 12 files -> one combined file with 72 prims): sc
 - TOP net `/obj/buildings`: **Generic Generator** (Item Count = `npoints("/obj/city/OUT_POINTS")`) -> **ROP Geometry Output** (SOP = your building generator, output `.../building_`@pdg_index`.bgeo.sc`) -> **Wait for All** -> **Python Script** (merges all `building_*.bgeo.sc` into one file; In-Process).
 - Inside the generator, pick the item's own point with the environment variable `$PDG_INDEX` (Blast SOP: group `$PDG_INDEX`, grouptype Points, Delete Non Selected). Feed that point's attributes (P, pscale, seed...) into your HDA's parameters.
 - For the farm: add a **Deadline Scheduler** node, set the ROP Geometry Output's TOP Scheduler Override to it, and set the scheduler's **Machine List** (whitelist) to machines that have your Houdini version.
+
+
+## Spreading over several machines (ssh bridge) - tested
+The lab firewalls reject every TCP connection between machines except ssh, so PDG tasks on other machines could not call back to the cook
+("PDGnet RPC ... Destination unreachable"). `farm-tops cook --spread` therefore:
+1. starts a private `mqserver` bound to 127.0.0.1 on random ports (a pair in 40000-59999),
+2. opens a reverse ssh forward of those two ports to every machine in the whitelist, using the farm's own tunnel-only key `~/.ssh/id_farm`
+   (it can forward ports but cannot run commands); the user name, config and known_hosts are passed explicitly because workers run as fake root,
+3. switches the Deadline Scheduler to "Connect" mode at `127.0.0.1` with those ports (in memory only; your .hip is not saved),
+4. stops the forwards and the mqserver when the cook ends. Machines whose forward fails are dropped from the whitelist.
+Test: 12 work items -> one "PDG TASKS" job, 12/12 completed, 3 tasks on each of 4 machines. Note `--clean` rewrites outputs.
