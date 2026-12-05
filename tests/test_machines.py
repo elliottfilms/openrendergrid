@@ -97,3 +97,12 @@ class DagStatus(unittest.TestCase):
         dag = farm_dag.Dag([{"id": "a", "command": "x", "outputs": [out], "job_id": "J1"}], path=tmp + "/dags/p-1.json"); dag.save()
         open(out, "w").write("data")
         self.assertTrue(ui.dag_status("p-1")["pipelines"][0]["succeeded"])
+
+
+class TopsSpread(unittest.TestCase):
+    def test_spread_flag_reaches_command(self):
+        calls = []; ui.dl = lambda *a: (calls.append(a), "JobID=" + "e" * 24)[1]
+        ui.load_meta = lambda: {}; ui.save_meta = lambda m: None; ui.hfs_hosts = lambda: {}
+        d = tempfile.mkdtemp(dir=ui.HOME); self.addCleanup(shutil.rmtree, d, True); hip = d + "/s.hipnc"; open(hip, "w").close()
+        ui.submit_tops({"scene": hip, "node": "/obj/t/x", "hfs": "hfs22.0.466", "spread": True})
+        self.assertIn("--spread", calls[-1][calls[-1].index("-arguments") + 1])

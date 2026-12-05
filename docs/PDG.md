@@ -6,8 +6,14 @@
 - Dashboard API `/api/tops-info` and `/api/submit-tops` (no web form yet). A real farm job ran end-to-end.
 - PDG's own caching applies: already-cooked work items are reused unless `--clean`.
 
-## Spreading ONE network over several machines
-Do not rebuild this: Houdini ships a **Deadline Scheduler TOP node**. Drop it in your TOP network, set it as the default scheduler; each work item then becomes a Deadline task on this farm. It needs `DEADLINE_PATH` (the `~/Thinkbox/Deadline10/bin` folder) and the repository. NOT yet tested here (the shared home/fake-root worker setup may need extra environment) - first test: a network of 4 `pythonscript` items, check each runs on a different machine.
+## Spreading ONE network over several machines (Deadline Scheduler TOP) - TESTED on one machine
+Houdini's own **Deadline Scheduler** TOP node works with this farm, with three settings that are easy to miss:
+1. The scheduler starts `deadlinecommand` with an **empty environment**, so it cannot find our user-level Deadline. `farm-tops cook --spread` (or the "Spread work items" switch in the web form) points `DEADLINE_PATH` at `~/.farm/dlwrap`, a wrapper that restores the environment.
+2. A `Python Script` TOP defaults to cook type *Generate* (runs inside Houdini, never reaches the farm). Set the node's **Cook Type** to *Out-of-Process* (or use ROP Fetch etc.) and set its **TOP Scheduler Override** to the Deadline Scheduler node.
+3. Set the scheduler's **Working Directory** inside your home folder (shared storage).
+
+Result of the test: 3 work items -> one Deadline job "PDG TASKS", 3/3 tasks completed, outputs written, farm job exit 0. **Only one machine was online, so spreading over several machines is not yet proven** (Deadline distributes the job's tasks like any other job, so it should).
+Caveat: the "spread" cook itself occupies one worker while it waits. With a single online machine it can wait forever for a free worker - use "spread" only with 2+ machines online.
 
 ## Not yet built
-Web form for TOPs, node-level DAG export of a TOP network, per-work-item monitoring in the dashboard.
+Node-level DAG export of a TOP network, per-work-item monitoring in the dashboard.

@@ -507,7 +507,7 @@ def submit_tops(p):
     hfs = p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
     if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
     name = p.get("name") or "TOPs " + os.path.basename(hip)
-    cmdline = _hfs_prefix(hfs, int(p.get("nice", 0))) + f"hython {FARM}/bin/farm-tops cook {shlex.quote(hip)} {shlex.quote(node)}" + (" --clean" if p.get("clean") else "")
+    cmdline = _hfs_prefix(hfs, int(p.get("nice", 0))) + f"hython {FARM}/bin/farm-tops cook {shlex.quote(hip)} {shlex.quote(node)}" + (" --clean" if p.get("clean") else "") + (" --spread" if p.get("spread") else "")
     args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % cmdline, "-frames", "1", "-chunksize", "1",
             "-priority", str(int(p.get("priority", 50))), "-name", name] + _whitelist(hfs)
     if p.get("suspended"): args += ["-initialstatus", "Suspended"]

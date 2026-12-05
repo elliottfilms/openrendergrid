@@ -132,6 +132,7 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
   <div class="fld"><label>Scene</label><div class="row" style="flex-wrap:nowrap"><input class="in" id="fScene" placeholder="/home/…/scene.hipnc" oninput="sceneChanged()"><button class="btn" onclick="toggleBrowse()">Choose…</button></div>
     <div id="browser" class="dirbox" style="display:none"></div></div>
   <div class="fld"><div class="sw"><span>This is a TOP network (PDG / TOPs) <span class="sub">— cooks on one machine; frame range and output settings below are ignored</span></span><input class="tog" type="checkbox" id="fTops" onchange="setMode();DET={rops:[]};$('#fRop').innerHTML='<option value=\'\'>Press “Find nodes” →</option>'"></div></div>
+  <div class="fld" id="topsSpread" style="display:none"><div class="sw"><span>Spread work items across machines <span class="sub">— needs a Deadline Scheduler node in the TOP network</span></span><input class="tog" type="checkbox" id="fSpread"></div></div>
   <div class="fld" id="ropBox"><label id="ropLbl">Render node</label><div class="row" style="flex-wrap:nowrap"><select class="in" id="fRop" onchange="ropChanged()"><option value="">Press “Find nodes” →</option></select><button class="btn" id="btnDetect" onclick="detect()">Find nodes</button></div>
     <div class="msg" id="detectMsg"></div></div>
   <div class="fld" id="outFolderBox"><label id="outLbl">Output folder <span class="sub">(optional for Houdini scenes — empty uses the scene’s own)</span></label>
@@ -321,7 +322,7 @@ function openSubmit(){$('#scrimSubmit').classList.add('show');setMode();$('#subm
 function pick(p){$('#fScene').value=p;$('#browser').style.display='none';if(!$('#fName').value)$('#fName').value=p.split('/').pop().replace(/\.[^.]+$/,'');sceneChanged();detect()}
 const isTops=()=>!!$('#fTops')?.checked;
 const isUsd=()=>!isTops()&&/\.(usd|usda|usdc|usdz)$/i.test(($('#fScene').value||'').trim());
-function setMode(){const u=isUsd(),t=isTops();$('#ropLbl').textContent=t?'TOP node to cook':'Render node';$('#licRow').style.display=(u||t)?'none':'';['#ropBox'].forEach(i=>$(i).style.display=u?'none':'');$('#usdBox').style.display=u?'':'none';$('#outLbl').innerHTML=u?'Output folder <span class="sub">(frames render on each machine’s local disk, are checked, then copied here)</span>':'Output folder <span class="sub">(optional — empty uses the scene’s own)</span>';outChanged()}
+function setMode(){const u=isUsd(),t=isTops();$('#ropLbl').textContent=t?'TOP node to cook':'Render node';$('#topsSpread').style.display=t?'':'none';$('#licRow').style.display=(u||t)?'none':'';['#ropBox'].forEach(i=>$(i).style.display=u?'none':'');$('#usdBox').style.display=u?'':'none';$('#outLbl').innerHTML=u?'Output folder <span class="sub">(frames render on each machine’s local disk, are checked, then copied here)</span>':'Output folder <span class="sub">(optional — empty uses the scene’s own)</span>';outChanged()}
 let USD=null;
 async function topsDetect(){const b=$('#btnDetect');b.disabled=true;b.textContent='Reading…';$('#detectMsg').textContent='Opening the scene headless and listing TOP nodes — 10–30 seconds…';
   const d=await api('/api/tops-info',{scene:$('#fScene').value.trim()});b.disabled=false;b.textContent='Find nodes';
@@ -352,7 +353,7 @@ function summ(){const f1=+$('#fF1').value,f2=+$('#fF2').value,st=Math.max(1,+$('
 async function submitJob(){const e=$('#submitErr');e.textContent='';
   if(isTops()){const r=curRop();if(!$('#fScene').value||!r){e.textContent='Choose a scene, press Find nodes, then pick a TOP node.';return}
     const b=$('#btnSubmit');b.disabled=true;b.textContent='Submitting…';
-    const res=await api('/api/submit-tops',{scene:$('#fScene').value.trim(),node:r.path,name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,suspended:$('#fSusp').checked});
+    const res=await api('/api/submit-tops',{scene:$('#fScene').value.trim(),node:r.path,spread:$('#fSpread').checked,name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,suspended:$('#fSusp').checked});
     b.disabled=false;b.textContent='Submit';if(res.error){e.textContent=res.error;return}closeSheets();toast('TOP network sent to the farm');return}
   if(isUsd()){if(!USD){e.textContent='Choose the USD file and let the check finish first.';return}
     if(!($('#fOutDir').value||'').trim()||!FRE.test($('#fOutName').value)){e.textContent='Choose an output folder and a file name that contains $F4.';return}
