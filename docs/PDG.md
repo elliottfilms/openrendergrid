@@ -17,3 +17,20 @@ Caveat: the "spread" cook itself occupies one worker while it waits. With a sing
 
 ## Not yet built
 Node-level DAG export of a TOP network, per-work-item monitoring in the dashboard.
+
+## How to use TOPs on the farm (step by step)
+1. In Houdini build your TOP network (`/obj/topnet1` or `/stage/...`). Add a **Deadline Scheduler** node inside it and set its **Working Directory** to a folder in your home.
+2. On every node that does real work (Python Script, ROP Fetch, HDA Processor...): set **TOP Scheduler Override** to the Deadline Scheduler node and make the node cook **Out-of-Process** (Python Script's "Cook Type"; ROP Fetch does this already). *Generate* / *In-Process* nodes run inside the cook and are NOT distributed.
+3. Save the .hip inside your home folder.
+4. Dashboard -> New job -> scene = your .hip -> switch on **This is a TOP network** -> **Find nodes**.
+5. Choose a node marked **END OF CHAIN** (cooking a node cooks everything upstream of it, not what comes after - picking the first node only generates its items).
+6. Switch on **Spread work items across machines** and submit.
+7. Two jobs appear: the *cook* (holds one machine, coordinates) and **PDG TASKS** (one task per work item, shared out like any farm job). Need 2+ machines idle.
+Notes: only machines that have the same Houdini version as the cook are used (others fail with "hython does not exist"; the form picks the machines automatically). Output files should be written to your home folder.
+
+## Worked example: "scatter buildings -> run my building HDA on each machine -> combine"
+Tested locally (12 buildings -> 12 files -> one combined file with 72 prims): scene `farm_test/city.hipnc` (generator script `farm_test/mk_city.py`).
+- `/obj/city/OUT_POINTS` = scattered points (one per building).
+- TOP net `/obj/buildings`: **Generic Generator** (Item Count = `npoints("/obj/city/OUT_POINTS")`) -> **ROP Geometry Output** (SOP = your building generator, output `.../building_`@pdg_index`.bgeo.sc`) -> **Wait for All** -> **Python Script** (merges all `building_*.bgeo.sc` into one file; In-Process).
+- Inside the generator, pick the item's own point with the environment variable `$PDG_INDEX` (Blast SOP: group `$PDG_INDEX`, grouptype Points, Delete Non Selected). Feed that point's attributes (P, pscale, seed...) into your HDA's parameters.
+- For the farm: add a **Deadline Scheduler** node, set the ROP Geometry Output's TOP Scheduler Override to it, and set the scheduler's **Machine List** (whitelist) to machines that have your Houdini version.
