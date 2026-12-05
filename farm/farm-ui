@@ -758,7 +758,7 @@ def lock_machines(host, mode):
             except OSError: pass
             continue
         open(flag, "w").write(str(int(time.time())))
-        cmd = f"pgrep -u $USER -f '[f]arm-lock run' >/dev/null || {env} setsid nohup {FARM}/bin/farm-lock run >/dev/null 2>&1 &"
+        cmd = f"{env} {FARM}/bin/farm-lock start"
         full = ["bash", "-c", cmd] if h == ME else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", h, cmd]
         try: subprocess.run(full, capture_output=True, timeout=20)
         except Exception: pass

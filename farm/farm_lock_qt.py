@@ -15,6 +15,7 @@ ME = socket.gethostname().split(".")[0]
 FARM = os.path.expanduser("~/.farm")
 FLAG, CMD, STATE, PINF = (f"{FARM}/lock/{ME}", f"{FARM}/cmd/{ME}", f"{FARM}/state.json", f"{FARM}/lock_pin")
 MAX_HOURS = float(os.environ.get("FARM_LOCK_MAX_HOURS", "12"))
+FONT = "sans-serif"
 BG, FG, DIM, BLUE, GREEN, CARD = "#111114", "#f5f5f7", "#9a9aa3", "#0a84ff", "#30d158", "#1c1c21"
 COLORS = [BLUE, "#bf5af2", "#ff9f0a", "#ff453a", GREEN]
 
@@ -49,7 +50,7 @@ class Lock(QtWidgets.QWidget):
         super().__init__()
         self.t0, self.flash_until = time.time(), 0
         self.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
-        self.setStyleSheet(f"background:{BG};color:{FG};font-family:Cantarell,'Noto Sans',sans-serif;")
+        self.setStyleSheet(f"background:{BG};color:{FG};font-family:'{FONT}',sans-serif;")
         lay = QtWidgets.QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         self.stack = QtWidgets.QStackedLayout(); lay.addLayout(self.stack)
         # --- live page
@@ -67,7 +68,7 @@ class Lock(QtWidgets.QWidget):
         t = QtWidgets.QLabel("WORKLOAD SPLIT"); t.setStyleSheet(f"color:{DIM};font-weight:bold;margin-top:18px"); b.addWidget(t)
         self.split = Split(); b.addWidget(self.split)
         self.legend = QtWidgets.QLabel(""); self.legend.setStyleSheet(f"color:{FG};font-size:14pt"); b.addWidget(self.legend)
-        self.btn = QtWidgets.QPushButton("Unlock"); self.btn.setFixedWidth(160); self.btn.clicked.connect(self.ask_unlock)
+        self.btn = QtWidgets.QPushButton("Unlock"); self.btn.setFixedWidth(160); self.btn.setFocusPolicy(QtCore.Qt.NoFocus); self.btn.clicked.connect(self.ask_unlock)
         self.btn.setStyleSheet(f"QPushButton{{background:{CARD};color:{FG};border:1px solid #333;border-radius:10px;padding:10px;font-size:14pt}}QPushButton:hover{{background:#26262c}}")
         b.addSpacing(24); b.addWidget(self.btn, alignment=QtCore.Qt.AlignHCenter)
         # --- identify page
@@ -80,19 +81,21 @@ class Lock(QtWidgets.QWidget):
         self.tick()
 
     def ask_unlock(self):
+        if time.time() - self.t0 < 3: return          # ignore stray clicks/keys right after the lock appears
         if not has_pin(): return self.quit_lock()
         text, ok = QtWidgets.QInputDialog.getText(self, "Unlock", "PIN:", QtWidgets.QLineEdit.Password)
         if ok and pin_ok(text): self.quit_lock()
         elif ok: self.lbl["lock"].setText("Wrong PIN")
 
-    def quit_lock(self):
+    def quit_lock(self, why="unlock"):
+        print(f"lock closing: {why} after {time.time() - self.t0:.0f}s", flush=True)
         try: os.remove(FLAG)
         except OSError: pass
         QtWidgets.QApplication.quit()
 
     def tick(self):
         if not os.path.exists(FLAG) or time.time() - self.t0 > MAX_HOURS * 3600:   # unlocked remotely / expired
-            return self.quit_lock()
+            return self.quit_lock('flag removed' if not os.path.exists(FLAG) else 'expired')
         try:                                                    # dashboard buttons arrive here while locked
             c = json.load(open(CMD)); os.remove(CMD)
             if time.time() - c.get("ts", 0) < 60:
@@ -101,7 +104,7 @@ class Lock(QtWidgets.QWidget):
         except Exception: pass
         self.stack.setCurrentIndex(1 if time.time() < self.flash_until else 0)
         if not self.isActiveWindow(): self.raise_(); self.activateWindow()
-        self.lbl["lock"].setText("🔒  LOCKED — this machine is rendering for you" if self.lbl["lock"].text() != "Wrong PIN" else "Wrong PIN")
+        self.lbl["lock"].setText("LOCKED  -  this machine is rendering for you" if self.lbl["lock"].text() != "Wrong PIN" else "Wrong PIN")
         self.lbl["name"].setText(ME)
         s = read_state()
         if not s: self.lbl["state"].setText("Waiting for farm data…"); return
@@ -126,6 +129,17 @@ class Lock(QtWidgets.QWidget):
 
 def main():
     app = QtWidgets.QApplication(sys.argv)
+    # Houdini's Qt has no fontconfig: load real font files ourselves, otherwise every letter is drawn as an empty box
+    fam = None
+    for f in ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+              "/usr/share/fonts/cantarell/Cantarell-Regular.otf", "/usr/share/fonts/cantarell/Cantarell-Bold.otf"):
+        i = QtGui.QFontDatabase.addApplicationFont(f)
+        if i >= 0 and fam is None: fam = QtGui.QFontDatabase.applicationFontFamilies(i)[0]
+    if fam is None:                      # fall back to Houdini's own bundled font
+        for f in os.popen("ls /opt/hfs*/houdini/fonts/SideFX-SourceSansPro-Regular.ttf 2>/dev/null").read().split():
+            i = QtGui.QFontDatabase.addApplicationFont(f)
+            if i >= 0: fam = QtGui.QFontDatabase.applicationFontFamilies(i)[0]; break
+    if fam: app.setFont(QtGui.QFont(fam, 11)); global FONT; FONT = fam
     w = Lock(); w.showFullScreen()
     if os.environ.get("FARM_LOCK_SELFTEST"):
         QtCore.QTimer.singleShot(1500, app.quit)

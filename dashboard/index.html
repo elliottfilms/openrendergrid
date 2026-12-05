@@ -195,10 +195,14 @@ async function beaconAll(mode){const ws=(S?.workers||[]).filter(w=>w.live);if(!w
 async function clearStats(){const r=await api('/api/stats/clear',{});toast(r.error?'Could not clear':'Statistics cleared — new jobs only');poll()}
 async function farm(a){toast({up:'Starting the farm…',down:'Stopping workers…',restart:'Restarting the farm…'}[a]);await api('/api/farm',{action:a})}
 async function lockOne(host,mode){const r=await api('/api/lock',{host,mode});toast(r.error?'Could not '+mode:(mode==='lock'?'Locked: '+r.hosts.join(', '):'Unlocked'))}
+let rmArmed=null;
 async function removeWorkers(names){const st=(S?.workers||[]).filter(w=>!w.live&&!(w.rendering||[]).length);
   const list=names||st.map(w=>w.name);if(!list.length){toast('No stalled machines');return}
-  if(!confirm('Remove from the farm list: '+list.join(', ')+'?\n\nThey are not signed in / not responding. Only the farm\u2019s own list entry is removed \u2014 no files on those machines are touched. They reappear when you press Start on them.'))return;
-  const r=await api('/api/workers/remove',names?{names}:{allStalled:true});toast('Removed '+(r.removed||[]).length+(r.refused&&r.refused.length?' ('+r.refused.length+' refused)':''))}
+  const key=list.join(',');   /* two-step confirm in the page itself (browser confirm() boxes can be silently blocked) */
+  if(rmArmed!==key){rmArmed=key;toast('Click again to remove '+list.length+' machine'+(list.length==1?'':'s')+' from the list ('+list.slice(0,4).join(', ')+(list.length>4?'…':'')+'). No files on them are touched.');setTimeout(()=>{if(rmArmed===key)rmArmed=null},6000);return}
+  rmArmed=null;
+  const r=await api('/api/workers/remove',names?{names}:{allStalled:true});if(r.error){toast('Could not remove: '+r.error);return}
+  toast('Removed '+(r.removed||[]).length+(r.refused&&r.refused.length?' ('+r.refused.length+' refused)':''));S=await api('/api/state');render()}
 async function beacon(host,mode){const r=await api('/api/beacon',{host,mode});toast(r.error?('Could not reach '+host):(mode==='stop'?'Closed on '+host:'Showing on '+host+'’s screen'))}
 
 function ring(load,cores){const p=Math.min(1,(+load||0)/Math.max(1,+cores||1)),R=24,C=2*Math.PI*R;

@@ -106,3 +106,14 @@ class TopsSpread(unittest.TestCase):
         d = tempfile.mkdtemp(dir=ui.HOME); self.addCleanup(shutil.rmtree, d, True); hip = d + "/s.hipnc"; open(hip, "w").close()
         ui.submit_tops({"scene": hip, "node": "/obj/t/x", "hfs": "hfs22.0.466", "spread": True})
         self.assertIn("--spread", calls[-1][calls[-1].index("-arguments") + 1])
+
+
+class LockLaunch(unittest.TestCase):
+    def test_lock_uses_idempotent_start_not_pgrep(self):
+        cmds = []
+        orig = ui.subprocess.run; self.addCleanup(setattr, ui.subprocess, "run", orig)
+        ui.subprocess.run = lambda c, **k: cmds.append(c)
+        tmp = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, tmp, True); ui.LOCKDIR = tmp + "/lock"
+        ui.STATE["workers"] = [{"name": "other1", "live": True}]
+        ui.lock_machines("other1", "lock")
+        text = " ".join(cmds[-1]); self.assertIn("farm-lock start", text); self.assertNotIn("pgrep", text)

@@ -9,7 +9,13 @@ qtpy() {   # newest Houdini python that bundles PySide6
   done
 }
 case "$1" in
-  lock)   mkdir -p $D/lock; date +%s > $D/lock/$H; "$0" run & disown ;;
+  lock)   mkdir -p $D/lock; date +%s > $D/lock/$H; "$0" start ;;
+  start)  # idempotent: launch the overlay unless one is already running (pid file, not pgrep: pgrep matched its own command line)
+          mkdir -p $D/run $D/lock; P=$D/run/lock-$H.pid
+          if [ -f "$P" ] && kill -0 "$(cat $P)" 2>/dev/null; then exit 0; fi
+          [ -f "$D/lock/$H" ] || date +%s > $D/lock/$H
+          export DISPLAY=${DISPLAY:-:1} XAUTHORITY=${XAUTHORITY:-/run/user/$(id -u)/gdm/Xauthority}
+          setsid nohup "$0" run >$D/logs/lock-$H.log 2>&1 < /dev/null & echo $! > "$P" ;;
   unlock) rm -f $D/lock/$H ;;
   setpin) read -rsp "New PIN: " p; echo; s=$(head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n')
           printf '%s %s\n' "$s" "$(printf '%s%s' "$s" "$p" | sha256sum | cut -d' ' -f1)" > $D/lock_pin; chmod 600 $D/lock_pin; echo "PIN set (a deterrent only, not OS security)." ;;
