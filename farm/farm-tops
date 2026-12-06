@@ -90,6 +90,25 @@ def bridge_stop():
     _bridge["procs"] = []
 
 
+def licence_cap(hosts_csv, me):
+    """Houdini Education seats are shared with the whole university and counted per user@machine, so a machine without a seat fails every task
+    with "No licenses could be found". Keep machines that already hold a seat for us, plus as many more as seats are free. Read-only check."""
+    import subprocess, re
+    try:
+        out = subprocess.run(["sesictrl", "print-license"], capture_output=True, text=True, timeout=25).stdout
+        blk = out.split("Lic ")[1]                                  # the first licence block is the Houdini seat pool
+        free = int(re.search(r"(\d+) licenses? free", blk).group(1))
+        user = os.environ.get("USER") or os.path.basename(os.path.expanduser("~").rstrip("/"))
+        mine = set(re.findall(r" by " + re.escape(user) + r"@(\w+)", blk))
+    except Exception as e:
+        print(f"[farm-tops] licence check unavailable ({str(e)[:60]}); not limiting machines", flush=True); return hosts_csv
+    hs = [h for h in hosts_csv.split(",") if h]
+    keep = [h for h in hs if h in mine or h == me]                  # already holding a seat (the cook machine always does)
+    keep += [h for h in hs if h not in keep][:max(0, free)]
+    print(f"[farm-tops] licence seats: {free} free, {len(mine)} already ours -> using {len(keep)} of {len(hs)} machines ({', '.join(keep)})", flush=True)
+    return ",".join(keep)
+
+
 def inspect(hip, counts=False):
     load(hip); out = []
     for net in topnets():
@@ -130,6 +149,7 @@ def cook(hip, target, clean=False, spread=False, hosts=""):
                 print(f"[farm-tops] NOTE: {c.name()} has its own scheduler override ({ov.eval()}) - overriding it so it spreads", flush=True)
                 ov.set("")
     if spread and hosts:     # only machines that have the same Houdini as this cook (the PDG job runs THIS version's hython)
+        import socket as _sk0; hosts = licence_cap(hosts, _sk0.gethostname().split(".")[0])
         relay, http = _free_port_pair()
         reach = bridge_start(hosts, relay, http)
         import atexit; atexit.register(bridge_stop)
