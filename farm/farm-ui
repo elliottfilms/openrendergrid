@@ -18,7 +18,7 @@ os.environ.update({
     "SSH_AUTH_SOCK": os.environ.get("SSH_AUTH_SOCK", f"/run/user/{os.getuid()}/keyring/ssh"),
 })
 DL = f"{HOME}/Thinkbox/Deadline10/bin/deadlinecommand"
-POOL = ThreadPoolExecutor(8)
+POOL = ThreadPoolExecutor(12)
 META_PATH = f"{FARM}/jobmeta.json"
 STATE_PATH = f"{FARM}/state.json"
 META_LOCK = threading.Lock()
@@ -97,10 +97,48 @@ STATE = {"ts": 0, "workers": [], "jobs": [], "split": {}, "farm": "starting", "h
 JOB_CACHE, TASK_CACHE = {}, {}
 
 
+IP_CACHE = {}
+
+
 def worker_info(name):
+    """One deadlinecommand per worker per poll (each costs ~0.7 s); the IP address is looked up once and kept for 10 minutes."""
     st = dl("-GetSlaveInfo", name, "SlaveState").strip().splitlines()
-    ip = dl("-GetSlaveInfo", name, "IPAddress").strip().splitlines()
-    return {"name": name, "state": (st[-1] if st else "Unknown"), "ip": (ip[-1] if ip else "")}
+    c = IP_CACHE.get(name)
+    if not c or time.time() - c[1] > 600:
+        ip = dl("-GetSlaveInfo", name, "IPAddress").strip().splitlines()
+        c = IP_CACHE[name] = ((ip[-1] if ip else ""), time.time())
+    return {"name": name, "state": (st[-1] if st else "Unknown"), "ip": c[0]}
+
+
+def bucket_cells(cells, n=300):
+    """A 4000-task job would send 4000 cells to the browser every poll and redraw them all: squash to at most n summary cells."""
+    if len(cells) <= n: return cells
+    size = -(-len(cells) // n); out = []
+    for k in range(0, len(cells), size):
+        g = cells[k:k + size]; sts = {c["s"] for c in g}
+        s = "Failed" if "Failed" in sts else "Rendering" if "Rendering" in sts else "Completed" if sts == {"Completed"} else "Queued"
+        w = next((c["w"] for c in g if c["w"] and c["s"] in ("Rendering", "Completed")), "")
+        out.append({"f": f"{g[0]['f']} .. {g[-1]['f']} ({len(g)} tasks)", "w": w, "s": s})
+    return out
+
+
+LICENCE_CACHE = {"ts": 0, "v": None}
+
+
+def licences():
+    """Houdini seats on the university licence server (read-only): total, free, ours. Cached 20 s."""
+    if time.time() - LICENCE_CACHE["ts"] < 20: return LICENCE_CACHE["v"]
+    v = None
+    try:
+        h = (sorted(glob.glob("/opt/hfs*"), reverse=True) or [None])[0]
+        out = subprocess.run(["bash", "-c", f"cd {h} && source ./houdini_setup_bash >/dev/null 2>&1 && sesictrl print-license"], capture_output=True, text=True, timeout=20).stdout
+        blk = out.split("Lic ")[1]
+        m = re.search(r"(\d+) license\(s\) in use\. (\d+) licenses? free\. (\d+) in total", blk)
+        user = os.environ.get("USER") or os.path.basename(HOME)
+        mine = sorted(set(re.findall(r" by " + re.escape(user) + r"@(\w+)", blk)))
+        v = {"used": int(m.group(1)), "free": int(m.group(2)), "total": int(m.group(3)), "ours": mine}
+    except Exception: v = LICENCE_CACHE["v"]
+    LICENCE_CACHE.update(ts=time.time(), v=v); return v
 
 
 CLEARED = f"{FARM}/stats_cleared.json"
@@ -127,11 +165,12 @@ def poll_once():
                 hosts[p[0]] = dict(x.split("=", 1) for x in p[1:] if "=" in x)
     except Exception:
         pass
+    f_ids = POOL.submit(dl, "-GetJobIds")          # the two list calls and the per-worker calls run side by side
     names = [n for n in dl("-GetSlaveNames").split() if re.fullmatch(r"[\w.-]+", n)]
     if not names and not hosts:
         STATE.update(farm="down", ts=time.time()); return
     workers = list(POOL.map(worker_info, names))
-    ids = [i for i in dl("-GetJobIds").split() if re.fullmatch(r"[0-9a-f]{24}", i)][-25:]
+    ids = [i for i in f_ids.result().split() if re.fullmatch(r"[0-9a-f]{24}", i)][-25:]
 
     def jinfo(i):
         c = JOB_CACHE.get(i)
@@ -185,7 +224,7 @@ def poll_once():
         jlist.append({"id": i, "name": j.get("Name", ""), "status": status, "done": done, "total": total,
                       "rendering": int(j.get("RenderingChunks") or 0), "failed": int(j.get("FailedChunks") or 0),
                       "frames": j.get("Frames", ""), "submitted": j.get("SubmitDateTime", ""),
-                      "cells": cells, "meta": meta.get(i, {})})
+                      "cells": bucket_cells(cells), "meta": meta.get(i, {})})
     for w in workers:
         h = hosts.get(w["name"], {})
         w.update(licensed=LIC.get(w["name"]), cores=h.get("cores", ""), gpu=h.get("gpu", ""), ram_gb=h.get("ram_gb", ""), vram_mb=h.get("vram_mb", ""), load=h.get("load", ""), live=w["name"] in hosts,
@@ -196,7 +235,7 @@ def poll_once():
             workers.append({"name": n, "state": "No worker", "cores": h.get("cores", ""), "gpu": h.get("gpu", ""),
                             "load": h.get("load", ""), "live": True, "rendering": [], "share": {}, "ip": ""})
     STATE.update(ts=time.time(), farm="up" if workers else "down", workers=workers, jobs=jlist,
-                 split={"total": split_total, "jobs": split_jobs}, hfs=sorted(hfs_hosts(), reverse=True), hfsHosts=hfs_hosts(), host=ME)
+                 split={"total": split_total, "jobs": split_jobs}, hfs=sorted(hfs_hosts(), reverse=True), hfsHosts=hfs_hosts(), host=ME, licences=licences())
     # compact snapshot for the on-screen beacons (read by farm-beacon on every machine)
     snap = {"ts": time.time(), "workers": {w["name"]: {"state": w["state"], "rendering": w["rendering"], "load": w["load"]} for w in workers},
             "jobs": [{k: j[k] for k in ("name", "status", "done", "total")} for j in jlist if j["status"] in ("Rendering", "Active", "Suspended")][-3:],
@@ -275,6 +314,19 @@ try:
     NOTIFY = farm_notify.Notifier()
 except Exception:  # noqa
     NOTIFY = None
+
+
+_kick = threading.Lock()
+
+
+def kick():
+    """Refresh the state right now in the background (after a button press) instead of waiting for the next poll."""
+    def run():
+        if _kick.acquire(blocking=False):
+            try: poll_once()
+            except Exception: pass
+            finally: _kick.release()
+    threading.Thread(target=run, daemon=True).start()
 
 
 def poll_loop():
@@ -827,13 +879,20 @@ class H(BaseHTTPRequestHandler):
                 if act == "delete_completed":    # "clear all completed jobs": only jobs the farm itself reports as Completed
                     ids = [j["id"] for j in STATE.get("jobs", []) if j.get("status") == "Completed"]
                     for k in range(0, len(ids), 20): dl("-DeleteJob", ",".join(ids[k:k + 20]))
-                    JOB_CACHE.clear(); return self.send(200, {"ok": True, "deleted": len(ids)})
+                    JOB_CACHE.clear(); STATE["jobs"] = [j for j in STATE.get("jobs", []) if j["id"] not in ids]; kick()
+                    return self.send(200, {"ok": True, "deleted": len(ids)})
                 a = {"suspend": "-SuspendJob", "resume": "-ResumeJob", "requeue": "-RequeueJob", "delete": "-DeleteJob"}.get(act)
                 ids = [i for i in p.get("ids", []) if re.fullmatch(r"[0-9a-f]{24}", i)]
                 if not a or not ids: return self.send(400, {"error": "bad request"})
                 out = dl(a, ",".join(ids)); JOB_CACHE.clear()
                 if out.startswith("ERROR"): return self.send(200, {"error": out[:200]})
-                return self.send(200, {"ok": True})
+                # show the result at once; the background refresh confirms it a moment later
+                new = {"suspend": "Suspended", "resume": "Active", "requeue": "Active"}.get(act)
+                if act == "delete": STATE["jobs"] = [j for j in STATE.get("jobs", []) if j["id"] not in ids]
+                elif new:
+                    for j in STATE.get("jobs", []):
+                        if j["id"] in ids: j["status"] = new
+                kick(); return self.send(200, {"ok": True})
             if path == "/api/farm":
                 act = p.get("action")
                 if act == "up": bg_run([f"{FARM}/bin/farm-up"])

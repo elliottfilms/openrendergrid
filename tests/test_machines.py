@@ -132,49 +132,17 @@ class JobsAndTops(unittest.TestCase):
 
     def test_delete_job_and_clear_completed(self):
         calls = []; ui.dl = lambda *a: (calls.append(a), "")[1]
+        orig_kick = ui.kick; ui.kick = lambda: None; self.addCleanup(setattr, ui, "kick", orig_kick)   # no background refresh here
+        dels = lambda: [c for c in calls if c[0] == "-DeleteJob"]                                       # ignore any other mocked calls
         post = self._server(); ids = ["a" * 24, "b" * 24, "c" * 24]
         ui.STATE["jobs"] = [{"id": ids[0], "status": "Completed"}, {"id": ids[1], "status": "Rendering"}, {"id": ids[2], "status": "Failed"}]
         self.assertEqual(post("/api/job", {"action": "delete", "ids": [ids[1]]}), {"ok": True})
-        self.assertEqual(calls[-1], ("-DeleteJob", ids[1]))
-        r = post("/api/job", {"action": "delete_completed"})
-        self.assertEqual(r["deleted"], 1); self.assertEqual(calls[-1], ("-DeleteJob", ids[0]))   # never the running or failed ones
-        ui.dl = lambda *a: "ERROR: boom"
-        self.assertIn("error", post("/api/job", {"action": "delete", "ids": [ids[0]]}))           # failures are reported, not swallowed
-
-    def test_tops_info_is_cached_per_file_version(self):
-        n = []; ui._tops_info = lambda h: (n.append(h), {"topnets": []})[1]; ui.TOPS_CACHE.clear()
-        d = tempfile.mkdtemp(dir=ui.HOME); self.addCleanup(shutil.rmtree, d, True); hip = d + "/s.hipnc"; open(hip, "w").write("a")
-        ui.tops_info(hip); ui.tops_info(hip); self.assertEqual(len(n), 1)
-        open(hip, "w").write("changed scene"); ui.tops_info(hip); self.assertEqual(len(n), 2)
-
-    def test_lock_overlay_hardening_present(self):
-        src = open(os.path.join(BIN, "farm_lock_qt.py")).read()
-        for needle in ("def closeEvent", "X11BypassWindowManagerHint", "grabKeyboard", "self.covers", "setVisible(has_pin())"):
-            self.assertIn(needle, src)
-        self.assertIn("bin/farm-lock\" start", open(os.path.join(BIN, "farm-heartbeat")).read())
-
-
-class JobsAndTops(unittest.TestCase):
-    def _server(self):
-        import threading, urllib.request
-        from http.server import ThreadingHTTPServer
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), ui.H); threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.addCleanup(srv.shutdown); self.addCleanup(srv.server_close)
-        def post(path, body):
-            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_port}{path}", json.dumps(body).encode(), {"Content-Type": "application/json"})
-            return json.load(urllib.request.urlopen(req, timeout=10))
-        return post
-
-    def test_delete_job_and_clear_completed(self):
-        calls = []; ui.dl = lambda *a: (calls.append(a), "")[1]
-        post = self._server(); ids = ["a" * 24, "b" * 24, "c" * 24]
+        self.assertEqual(dels()[-1], ("-DeleteJob", ids[1]))
         ui.STATE["jobs"] = [{"id": ids[0], "status": "Completed"}, {"id": ids[1], "status": "Rendering"}, {"id": ids[2], "status": "Failed"}]
-        self.assertEqual(post("/api/job", {"action": "delete", "ids": [ids[1]]}), {"ok": True})
-        self.assertEqual(calls[-1], ("-DeleteJob", ids[1]))
         r = post("/api/job", {"action": "delete_completed"})
-        self.assertEqual(r["deleted"], 1); self.assertEqual(calls[-1], ("-DeleteJob", ids[0]))   # never the running or failed ones
+        self.assertEqual(r["deleted"], 1); self.assertEqual(dels()[-1], ("-DeleteJob", ids[0]))        # never the running or failed ones
         ui.dl = lambda *a: "ERROR: boom"
-        self.assertIn("error", post("/api/job", {"action": "delete", "ids": [ids[0]]}))           # failures are reported, not swallowed
+        self.assertIn("error", post("/api/job", {"action": "delete", "ids": [ids[0]]}))               # failures are reported, not swallowed
 
     def test_tops_info_is_cached_per_file_version(self):
         n = []; ui._tops_info = lambda h: (n.append(h), {"topnets": []})[1]; ui.TOPS_CACHE.clear()

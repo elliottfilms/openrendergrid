@@ -103,7 +103,7 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
 </style></head>
 <body>
 <header>
-  <h1>Render Farm</h1><span id="farmPill" class="pill"><i></i><span>Connecting…</span></span>
+  <h1>Render Farm</h1><span id="farmPill" class="pill"><i></i><span>Connecting…</span></span><span id="licPill" class="pill" style="display:none" title="Houdini seats on the university licence server (shared with all students). A machine needs a free seat to run any Houdini task."></span>
   <div class="spacer"></div>
   <div class="seg" title="Start or stop every worker"><button onclick="farm('up')">Start</button><button onclick="farm('restart')">Restart</button><button onclick="farm('down')">Stop</button></div>
   <button class="btn primary" onclick="openSubmit()">New Render</button>
@@ -208,8 +208,15 @@ async function beacon(host,mode){const r=await api('/api/beacon',{host,mode});to
 function ring(load,cores){const p=Math.min(1,(+load||0)/Math.max(1,+cores||1)),R=24,C=2*Math.PI*R;
   return `<div class="ring"><svg width="58" height="58"><circle cx="29" cy="29" r="${R}" fill="none" stroke="var(--track)" stroke-width="6"/><circle cx="29" cy="29" r="${R}" fill="none" stroke="var(--blue)" stroke-width="6" stroke-linecap="round" stroke-dasharray="${C*p} ${C}"/></svg><b>${Math.round(p*100)}%</b></div>`}
 
+let lastSig='';
 function render(){
   if(!S)return;
+  const sig=JSON.stringify([S.farm,S.workers,S.jobs,S.split,S.licences,typeof splitMode!=='undefined'?splitMode:'',typeof selJob!=='undefined'?selJob:'',typeof openJobId!=='undefined'?openJobId:'']);
+  if(sig===lastSig)return;lastSig=sig;     /* nothing changed: do not rebuild (and re-lay-out) the whole page every poll */
+  const L=S.licences,lp=$('#licPill');
+  if(L){lp.style.display='';lp.className='pill';lp.style.color=L.free>2?'var(--green,#30d158)':(L.free>0?'#ff9f0a':'#ff453a');
+    lp.textContent='Houdini seats: '+L.free+' free of '+L.total+(L.ours.length?' · yours: '+L.ours.length+' ('+L.ours.join(', ')+')':'')}
+  else lp.style.display='none';
   const up=S.farm==='up'; const fp=$('#farmPill'); fp.className='pill '+(up?'up':'down'); fp.lastElementChild.textContent=up?'Farm online':(S.farm==='down'?'Farm offline':'Starting…');
   const ws=(S.workers||[]); $('#mSub').textContent=ws.length+' machine'+(ws.length==1?'':'s');
   const split=S.split?.total||{}, tot=Object.values(split).reduce((a,b)=>a+b.done,0);
