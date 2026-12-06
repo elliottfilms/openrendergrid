@@ -1,6 +1,6 @@
 #!/opt/hfs22.0.466/bin/hython
 """Houdini PDG/TOPs helper (run with hython).
-  farm-tops inspect <hip>                         -> prints JSON{...}: topnets, nodes, schedulers, work-item counts
+  farm-tops inspect <hip> [--counts]              -> prints JSON{...}: topnets, nodes, schedulers, work-item counts
   farm-tops cook <hip> <topnet-or-node> [--clean] [--spread] -> cooks the network headless on THIS machine, exit 4 if any work item failed
 One farm task = one machine cooks the whole network with PDG's own local scheduler (its work items run in parallel
 across that machine's cores). To spread a network over several machines use the 'Deadline Scheduler' TOP, see docs/PDG.md.
@@ -20,7 +20,10 @@ def is_topnet(n):
 
 
 def topnets():
-    return [n for n in hou.node("/").allSubChildren() if is_topnet(n)]
+    root = hou.node("/")
+    try: kids = root.allSubChildren(top_down=True, recurse_in_locked_nodes=False)    # do not walk the insides of locked HDAs (thousands of nodes)
+    except TypeError: kids = root.allSubChildren()
+    return [n for n in kids if is_topnet(n)]
 
 
 # ---- cross-machine bridge: the lab firewalls reject every TCP connection between machines except ssh, so the PDG message
@@ -87,7 +90,7 @@ def bridge_stop():
     _bridge["procs"] = []
 
 
-def inspect(hip):
+def inspect(hip, counts=False):
     load(hip); out = []
     for net in topnets():
         nodes = []
@@ -95,7 +98,7 @@ def inspect(hip):
             if c.type().category().name() != "Top": continue
             cnt = None
             try:
-                if "scheduler" not in c.type().name(): c.generateStaticWorkItems(block=True); cnt = len(c.getPDGNode().workItems) if c.getPDGNode() else None
+                if counts and "scheduler" not in c.type().name(): c.generateStaticWorkItems(block=True); cnt = len(c.getPDGNode().workItems) if c.getPDGNode() else None
             except Exception: pass
             nodes.append({"name": c.name(), "type": c.type().name(), "display": c.isDisplayFlagSet() if hasattr(c, "isDisplayFlagSet") else False,
                           "isScheduler": "scheduler" in c.type().name(), "items": cnt, "inputs": [i.name() for i in c.inputs() if i]})
@@ -164,6 +167,6 @@ def cook(hip, target, clean=False, spread=False, hosts=""):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if len(a) >= 2 and a[0] == "inspect": inspect(a[1])
+    if len(a) >= 2 and a[0] == "inspect": inspect(a[1], "--counts" in a)
     elif len(a) >= 3 and a[0] == "cook": cook(a[1], a[2], "--clean" in a, "--spread" in a, a[a.index("--hosts") + 1] if "--hosts" in a else "")
     else: print(__doc__); sys.exit(2)

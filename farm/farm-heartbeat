@@ -12,5 +12,7 @@ while true; do
   printf '%s %s cores=%s gpu=%s load=%s ram_gb=%s vram_mb=%s\n' "$H" "$(date +%s)" "$(nproc)" \
     "$(nvidia-smi -L 2>/dev/null | wc -l)" "$(cut -d' ' -f1 /proc/loadavg)" \
     "$(awk '/MemTotal/{printf "%d", $2/1048576}' /proc/meminfo)" "${vram:-0}" > "$F.tmp" && mv "$F.tmp" "$F"
+  # lock watchdog: if this machine is meant to be locked but the overlay was killed, bring it back
+  [ -f "$D/lock/$H" ] && "$D/bin/farm-lock" start >/dev/null 2>&1
   sleep 30
 done

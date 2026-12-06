@@ -496,8 +496,21 @@ def _spread_hosts(hfs):
     return " --hosts " + ",".join(ok) if ok else ""
 
 
+TOPS_CACHE = {}
+
+
 def tops_info(hip):
     if not (under_home(hip) and os.path.isfile(hip)): return {"error": "Choose a .hip file inside your home folder."}
+    st = os.stat(hip); key = (os.path.realpath(hip), st.st_mtime, st.st_size)      # same unchanged scene -> instant answer
+    if key in TOPS_CACHE: return TOPS_CACHE[key]
+    r = _tops_info(hip)
+    if "error" not in r:
+        if len(TOPS_CACHE) > 30: TOPS_CACHE.clear()
+        TOPS_CACHE[key] = r
+    return r
+
+
+def _tops_info(hip):
     hfs = (hfs_versions() or ["hfs22.0.466"])[0]
     cmd = f"cd /opt/{hfs} && source ./houdini_setup_bash >/dev/null 2>&1 && hython {FARM}/bin/farm-tops inspect {shlex.quote(hip)}"
     r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=240)
@@ -810,10 +823,17 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/detect": return self.send(200, detect(p["scene"], p.get("f1", 1)) if under_home(p.get("scene", "/")) else {"error": "scene must be in home"})
             if path == "/api/submit": return self.send(200, submit(p))
             if path == "/api/job":
-                a = {"suspend": "-SuspendJob", "resume": "-ResumeJob", "requeue": "-RequeueJob", "delete": "-DeleteJob"}.get(p.get("action"))
+                act = p.get("action")
+                if act == "delete_completed":    # "clear all completed jobs": only jobs the farm itself reports as Completed
+                    ids = [j["id"] for j in STATE.get("jobs", []) if j.get("status") == "Completed"]
+                    for k in range(0, len(ids), 20): dl("-DeleteJob", ",".join(ids[k:k + 20]))
+                    JOB_CACHE.clear(); return self.send(200, {"ok": True, "deleted": len(ids)})
+                a = {"suspend": "-SuspendJob", "resume": "-ResumeJob", "requeue": "-RequeueJob", "delete": "-DeleteJob"}.get(act)
                 ids = [i for i in p.get("ids", []) if re.fullmatch(r"[0-9a-f]{24}", i)]
                 if not a or not ids: return self.send(400, {"error": "bad request"})
-                dl(a, ",".join(ids)); JOB_CACHE.clear(); return self.send(200, {"ok": True})
+                out = dl(a, ",".join(ids)); JOB_CACHE.clear()
+                if out.startswith("ERROR"): return self.send(200, {"error": out[:200]})
+                return self.send(200, {"ok": True})
             if path == "/api/farm":
                 act = p.get("action")
                 if act == "up": bg_run([f"{FARM}/bin/farm-up"])

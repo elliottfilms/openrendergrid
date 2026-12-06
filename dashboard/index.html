@@ -123,7 +123,7 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
     <div class="legend" id="splitLegend"></div>
   </div>
 
-  <h2>Jobs</h2>
+  <div class="row" style="justify-content:space-between;align-items:center"><h2>Jobs</h2><button class="btn sm" onclick="clearCompleted(this)" title="Removes finished jobs from the list. Output files are not touched.">Clear completed jobs</button></div>
   <div id="jobs"></div>
 </main>
 
@@ -132,7 +132,7 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
   <div class="fld"><label>Scene</label><div class="row" style="flex-wrap:nowrap"><input class="in" id="fScene" placeholder="/home/…/scene.hipnc" oninput="sceneChanged()"><button class="btn" onclick="toggleBrowse()">Choose…</button></div>
     <div id="browser" class="dirbox" style="display:none"></div></div>
   <div class="fld"><div class="sw"><span>This is a TOP network (PDG / TOPs) <span class="sub">— cooks on one machine; frame range and output settings below are ignored</span></span><input class="tog" type="checkbox" id="fTops" onchange="setMode();DET={rops:[]};$('#fRop').innerHTML='<option value=\'\'>Press “Find nodes” →</option>'"></div></div>
-  <div class="fld" id="topsSpread" style="display:none"><div class="sw"><span>Spread work items across machines <span class="sub">— needs a Deadline Scheduler node in the TOP network</span></span><input class="tog" type="checkbox" id="fSpread"></div></div>
+  <div class="fld" id="topsSpread" style="display:none"><div class="sw"><span>Spread work items across machines <span class="sub">— needs a Deadline Scheduler node in the TOP network</span></span><input class="tog" type="checkbox" id="fSpread"></div><div class="sw"><span>Re-cook everything (Clean) <span class="sub">— ignore existing output files so every work item runs on the farm; overwrites outputs</span></span><input class="tog" type="checkbox" id="fClean"></div></div>
   <div class="fld" id="ropBox"><label id="ropLbl">Render node</label><div class="row" style="flex-wrap:nowrap"><select class="in" id="fRop" onchange="ropChanged()"><option value="">Press “Find nodes” →</option></select><button class="btn" id="btnDetect" onclick="detect()">Find nodes</button></div>
     <div class="msg" id="detectMsg"></div></div>
   <div class="fld" id="outFolderBox"><label id="outLbl">Output folder <span class="sub">(optional for Houdini scenes — empty uses the scene’s own)</span></label>
@@ -236,7 +236,15 @@ function render(){
 }
 async function poll(){try{S=await api('/api/state');render()}catch(e){S={farm:'down',workers:[],jobs:[],split:{}};render()}setTimeout(poll,2500)}
 $('#splitSeg').onclick=e=>{const k=e.target.dataset?.k;if(!k)return;splitMode=k;[...$('#splitSeg').children].forEach(b=>b.classList.toggle('on',b.dataset.k===k));render()};
-async function jobAct(a,id){await api('/api/job',{action:a,ids:[id]});toast({suspend:'Paused',resume:'Resumed',requeue:'Re-queued',delete:'Deleted'}[a]);}
+async function jobAct(a,id){const r=await api('/api/job',{action:a,ids:[id]});if(r.error){toast('Could not do that: '+r.error);return false}toast({suspend:'Paused',resume:'Resumed',requeue:'Re-queued',delete:'Deleted'}[a]);S=await api('/api/state');render();return true}
+let delArmed=null;
+async function deleteJob(id,btn){   /* two-step confirm in the page (browser confirm() can be silently blocked) */
+  if(delArmed!==id){delArmed=id;if(btn)btn.textContent='Click again to delete';setTimeout(()=>{if(delArmed===id){delArmed=null;if(btn)btn.textContent='Delete'}},5000);return}
+  delArmed=null;if(await jobAct('delete',id))closeSheets()}
+let clrArmed=false;
+async function clearCompleted(btn){const n=(S?.jobs||[]).filter(j=>j.status==='Completed').length;if(!n){toast('No completed jobs');return}
+  if(!clrArmed){clrArmed=true;btn.textContent='Click again: delete '+n+' completed job'+(n==1?'':'s');setTimeout(()=>{clrArmed=false;btn.textContent='Clear completed jobs'},5000);return}
+  clrArmed=false;btn.textContent='Clear completed jobs';const r=await api('/api/job',{action:'delete_completed'});toast(r.error?'Could not clear: '+r.error:'Cleared '+(r.deleted||0)+' completed job'+(r.deleted==1?'':'s'));S=await api('/api/state');render()}
 
 /* job detail */
 function openJob(id){openJobId=id;selJob=id;lastOutputs={};$('#scrimJob').classList.add('show');renderJobSheet();loadOutputs()}
@@ -254,7 +262,7 @@ function renderJobSheet(){const j=(S?.jobs||[]).find(x=>x.id===openJobId);if(!j)
     ${imgs.length?`<div class="thumbs" style="margin-top:12px">${imgs.map(f=>`<img title="${esc(f.name)}" src="/api/thumb?path=${encodeURIComponent(o.dir+'/'+f.name)}" onerror="this.style.display='none'">`).join('')}</div>`:''}
     ${(o.files||[]).length?`<table style="margin-top:10px"><tr><th>File</th><th>Size</th></tr>${o.files.slice(-8).reverse().map(f=>`<tr><td class="mono">${esc(f.name)}</td><td>${(f.size/1048576).toFixed(2)} MB</td></tr>`).join('')}</table>`:''}`
     :`<div class="msg">${esc(o.note||'Looking…')}</div>`}</div>
-  <div class="row" style="justify-content:space-between;margin-top:22px"><div class="row"><button class="btn sm" onclick="jobAct('requeue','${j.id}')">Re-queue</button><button class="btn sm danger" onclick="if(confirm('Delete this job?')){jobAct('delete','${j.id}');closeSheets()}">Delete</button></div><button class="btn primary" onclick="closeSheets()">Done</button></div>`}
+  <div class="row" style="justify-content:space-between;margin-top:22px"><div class="row"><button class="btn sm" onclick="jobAct('requeue','${j.id}')">Re-queue</button><button class="btn sm danger" onclick="deleteJob('${j.id}',this)">Delete</button></div><button class="btn primary" onclick="closeSheets()">Done</button></div>`}
 function closeSheets(){openJobId=null;document.querySelectorAll('.scrim').forEach(s=>s.classList.remove('show'))}
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeSheets()});
 
@@ -359,7 +367,7 @@ function summ(){const f1=+$('#fF1').value,f2=+$('#fF2').value,st=Math.max(1,+$('
 async function submitJob(){const e=$('#submitErr');e.textContent='';
   if(isTops()){const r=curRop();if(!$('#fScene').value||!r){e.textContent='Choose a scene, press Find nodes, then pick a TOP node.';return}
     const b=$('#btnSubmit');b.disabled=true;b.textContent='Submitting…';
-    const res=await api('/api/submit-tops',{scene:$('#fScene').value.trim(),node:r.path,spread:$('#fSpread').checked,name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,suspended:$('#fSusp').checked});
+    const res=await api('/api/submit-tops',{scene:$('#fScene').value.trim(),node:r.path,spread:$('#fSpread').checked,clean:$('#fClean').checked,name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,suspended:$('#fSusp').checked});
     b.disabled=false;b.textContent='Submit';if(res.error){e.textContent=res.error;return}closeSheets();toast('TOP network sent to the farm');return}
   if(isUsd()){if(!USD){e.textContent='Choose the USD file and let the check finish first.';return}
     if(!($('#fOutDir').value||'').trim()||!FRE.test($('#fOutName').value)){e.textContent='Choose an output folder and a file name that contains $F4.';return}

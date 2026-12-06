@@ -6,7 +6,10 @@ sits down and disturbs a render. Real access control stays with the operating sy
   - 'Identify all' flashes the machine name INSIDE the lock; 'Show live' returns to the live view.
     (the dashboard writes ~/.farm/cmd/<host>; the lock polls it, so the buttons work while locked)
   - Unlock: dashboard / `farm-lock unlock`, or the on-screen Unlock button (asks for the PIN if one is set).
-  - Safety: it never grabs the keyboard globally, and expires on its own after MAX_HOURS.
+  - Bypass hardening (X11): one cover window per monitor, the window manager is bypassed (no Alt+Tab / Super / minimise / move),
+    the keyboard is grabbed while locked, Alt+F4 / Esc / close are ignored, a watchdog (farm-heartbeat) restarts the overlay if it is killed,
+    and without a PIN the on-screen Unlock button is hidden (unlock from the dashboard / `farm-lock unlock`).
+  - Safety: the grab is dropped the moment the flag disappears, the PIN prompt, or MAX_HOURS expiry; Ctrl+Alt+F-keys (VT switch) always work.
 """
 import os, sys, json, time, socket, hashlib
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -16,6 +19,14 @@ FARM = os.path.expanduser("~/.farm")
 FLAG, CMD, STATE, PINF = (f"{FARM}/lock/{ME}", f"{FARM}/cmd/{ME}", f"{FARM}/state.json", f"{FARM}/lock_pin")
 MAX_HOURS = float(os.environ.get("FARM_LOCK_MAX_HOURS", "12"))
 FONT = "sans-serif"
+
+
+def wflags():
+    f = QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool
+    if QtWidgets.QApplication.platformName() == "xcb": f |= QtCore.Qt.X11BypassWindowManagerHint   # WM cannot minimise / move / alt-tab away
+    return f
+
+
 BG, FG, DIM, BLUE, GREEN, CARD = "#111114", "#f5f5f7", "#9a9aa3", "#0a84ff", "#30d158", "#1c1c21"
 COLORS = [BLUE, "#bf5af2", "#ff9f0a", "#ff453a", GREEN]
 
@@ -48,8 +59,9 @@ class Split(QtWidgets.QWidget):
 class Lock(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
-        self.t0, self.flash_until = time.time(), 0
-        self.setWindowFlags(QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
+        self.t0, self.flash_until, self.asking = time.time(), 0, False
+        self.allow_close = False; self.covers = []
+        self.setWindowFlags(wflags())
         self.setStyleSheet(f"background:{BG};color:{FG};font-family:'{FONT}',sans-serif;")
         lay = QtWidgets.QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
         self.stack = QtWidgets.QStackedLayout(); lay.addLayout(self.stack)
@@ -71,6 +83,7 @@ class Lock(QtWidgets.QWidget):
         self.btn = QtWidgets.QPushButton("Unlock"); self.btn.setFixedWidth(160); self.btn.setFocusPolicy(QtCore.Qt.NoFocus); self.btn.clicked.connect(self.ask_unlock)
         self.btn.setStyleSheet(f"QPushButton{{background:{CARD};color:{FG};border:1px solid #333;border-radius:10px;padding:10px;font-size:14pt}}QPushButton:hover{{background:#26262c}}")
         b.addSpacing(24); b.addWidget(self.btn, alignment=QtCore.Qt.AlignHCenter)
+        self.hint = QtWidgets.QLabel("Unlock from the farm dashboard"); self.hint.setStyleSheet(f"color:{DIM};font-size:12pt"); self.hint.setAlignment(QtCore.Qt.AlignHCenter); b.addWidget(self.hint)
         # --- identify page
         ident = QtWidgets.QWidget(); ident.setStyleSheet(f"background:{BLUE};"); self.stack.addWidget(ident)
         iv = QtWidgets.QVBoxLayout(ident); iv.setAlignment(QtCore.Qt.AlignCenter)
@@ -78,12 +91,15 @@ class Lock(QtWidgets.QWidget):
         self.idn.setStyleSheet("color:white;"); self.idn.setAlignment(QtCore.Qt.AlignCenter); iv.addWidget(self.idn)
         sub = QtWidgets.QLabel("This machine is part of your render farm"); sub.setStyleSheet("color:#dbeaff;font-size:22pt;"); sub.setAlignment(QtCore.Qt.AlignCenter); iv.addWidget(sub)
         self.tick_t = QtCore.QTimer(self); self.tick_t.timeout.connect(self.tick); self.tick_t.start(1000)
+        self.guard_t = QtCore.QTimer(self); self.guard_t.timeout.connect(self.guard); self.guard_t.start(300)
         self.tick()
 
     def ask_unlock(self):
         if time.time() - self.t0 < 3: return          # ignore stray clicks/keys right after the lock appears
         if not has_pin(): return self.quit_lock()
-        text, ok = QtWidgets.QInputDialog.getText(self, "Unlock", "PIN:", QtWidgets.QLineEdit.Password)
+        self.releaseKeyboard(); self.asking = True      # the PIN box needs the keyboard
+        try: text, ok = QtWidgets.QInputDialog.getText(self, "Unlock", "PIN:", QtWidgets.QLineEdit.Password)
+        finally: self.asking = False
         if ok and pin_ok(text): self.quit_lock()
         elif ok: self.lbl["lock"].setText("Wrong PIN")
 
@@ -91,6 +107,10 @@ class Lock(QtWidgets.QWidget):
         print(f"lock closing: {why} after {time.time() - self.t0:.0f}s", flush=True)
         try: os.remove(FLAG)
         except OSError: pass
+        self.allow_close = True
+        try: self.releaseKeyboard(); self.releaseMouse()
+        except Exception: pass
+        for c in self.covers: c.hide()
         QtWidgets.QApplication.quit()
 
     def tick(self):
@@ -103,7 +123,8 @@ class Lock(QtWidgets.QWidget):
                 elif c.get("mode") in ("live", "stop"): self.flash_until = 0
         except Exception: pass
         self.stack.setCurrentIndex(1 if time.time() < self.flash_until else 0)
-        if not self.isActiveWindow(): self.raise_(); self.activateWindow()
+        self.btn.setVisible(has_pin()); self.hint.setVisible(not has_pin())
+        self.guard()
         self.lbl["lock"].setText("LOCKED  -  this machine is rendering for you" if self.lbl["lock"].text() != "Wrong PIN" else "Wrong PIN")
         self.lbl["name"].setText(ME)
         s = read_state()
@@ -123,6 +144,31 @@ class Lock(QtWidgets.QWidget):
         self.split.update()
         self.legend.setText("\n".join(f"● {n}{'  (this machine)' if n == ME else ''}: {s['split'].get(n, {}).get('done', 0)} tasks" for n in names))
 
+    def guard(self):
+        """Every 0.3 s: cover every monitor, stay on top and focused, keep the keyboard grabbed (X11)."""
+        scr = QtWidgets.QApplication.screens(); prim = QtWidgets.QApplication.primaryScreen()
+        if self.windowHandle() and self.windowHandle().screen() is not prim and prim: self.windowHandle().setScreen(prim)
+        if self.geometry() != prim.geometry(): self.setGeometry(prim.geometry())
+        others = [x for x in scr if x is not prim]
+        while len(self.covers) < len(others):
+            c = QtWidgets.QWidget(None, wflags()); c.setStyleSheet(f"background:{BG};")
+            lab = QtWidgets.QLabel(f"LOCKED  -  {ME}", c); lab.setStyleSheet(f"color:{DIM};font-size:28pt;"); lab.setAlignment(QtCore.Qt.AlignCenter)
+            QtWidgets.QVBoxLayout(c).addWidget(lab); self.covers.append(c)
+        for c, x in zip(self.covers, others):
+            c.setGeometry(x.geometry()); c.show(); c.raise_()
+        for c in self.covers[len(others):]: c.hide()
+        if self.asking: return
+        if not self.isVisible(): self.showFullScreen()
+        self.raise_()
+        if not self.isActiveWindow(): self.activateWindow()
+        if QtWidgets.QApplication.platformName() == "xcb":
+            try: self.grabKeyboard()
+            except Exception: pass
+
+    def closeEvent(self, e):             # Alt+F4 / window-manager close: a lock does not close
+        if self.allow_close: e.accept()
+        else: e.ignore()
+
     def keyPressEvent(self, e):          # no Esc-to-close: it is a lock
         e.ignore()
 
@@ -140,6 +186,7 @@ def main():
             i = QtGui.QFontDatabase.addApplicationFont(f)
             if i >= 0: fam = QtGui.QFontDatabase.applicationFontFamilies(i)[0]; break
     if fam: app.setFont(QtGui.QFont(fam, 11)); global FONT; FONT = fam
+    app.setQuitOnLastWindowClosed(False)
     w = Lock(); w.showFullScreen()
     if os.environ.get("FARM_LOCK_SELFTEST"):
         QtCore.QTimer.singleShot(1500, app.quit)
