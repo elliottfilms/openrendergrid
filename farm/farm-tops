@@ -120,6 +120,10 @@ def cook(hip, target, clean=False, spread=False, hosts=""):
         if dls and net.parm("topscheduler"):
             net.parm("topscheduler").set(dls[0].path())
             print(f"[farm-tops] default scheduler of {net.path()} -> {dls[0].path()}", flush=True)
+        for c in net.children():     # "Service" cook type keeps work items inside the cook machine's own PDG service pool - nothing reaches the farm
+            ct = c.parm("pdg_cooktype") if c.type().category().name() == "Top" else None
+            if ct is not None and ct.eval() == 3:
+                ct.set(2); print(f"[farm-tops] NOTE: {c.name()} is set to Service cook type; using Out-of-Process for this cook so its work items spread (scene file unchanged)", flush=True)
         for c in net.children():
             ov = c.parm("topscheduler") if c.type().category().name() == "Top" else None
             if ov is not None and ov.eval() and not ov.eval().endswith(dls[0].name() if dls else "?"):
