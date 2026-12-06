@@ -90,6 +90,24 @@ def bridge_stop():
     _bridge["procs"] = []
 
 
+def set_job_env(sch):
+    """Deadline runs the PDG tasks as the job user "root", so $HOME in a scene resolves to /root and every output path like $HOME/geo/... fails
+    ("Could not create directory /root/geo/..."). Give every task the real HOME / USER / LOGNAME (in memory only; the .hip is never saved)."""
+    home = os.path.expanduser("~"); user = os.environ.get("USER") or os.path.basename(home.rstrip("/"))
+    want = {"HOME": home, "USER": user, "LOGNAME": user}
+    mp = sch.parm("deadline_envmulti")
+    if mp is None: print("[farm-tops] WARNING: scheduler has no environment parm; $HOME in paths may resolve to /root", flush=True); return
+    have = {}
+    for i in range(1, mp.eval() + 1):
+        n = sch.parm(f"deadline_envname{i}"); v = sch.parm(f"deadline_envvalue{i}")
+        if n is not None and v is not None: have[n.eval()] = v.eval()
+    have.update(want)
+    mp.set(len(have))
+    for i, (k, v) in enumerate(have.items(), 1):
+        sch.parm(f"deadline_envname{i}").set(k); sch.parm(f"deadline_envvalue{i}").set(v)
+    print(f"[farm-tops] tasks run with HOME={home} USER={user}", flush=True)
+
+
 def licence_cap(hosts_csv, me):
     """Houdini Education seats are shared with the whole university and counted per user@machine, so a machine without a seat fails every task
     with "No licenses could be found". Keep machines that already hold a seat for us, plus as many more as seats are free. Read-only check."""
@@ -157,6 +175,7 @@ def cook(hip, target, clean=False, spread=False, hosts=""):
             import socket as _s; me = _s.gethostname().split(".")[0]
             hosts = ",".join(reach + ([me] if me in hosts.split(",") else []))
         for sch in [c for c in net.children() if c.type().name() == "deadlinescheduler"]:
+            set_job_env(sch)
             if reach:     # point the scheduler at our loopback mqserver ("Connect" mode); tasks reach it through their ssh forward
                 sch.parm("mqusage").set(2); sch.parm("mqaddr").set("127.0.0.1")
                 sch.parm("mqrelayport").set(relay); sch.parm("taskcallbackport").set(http)
