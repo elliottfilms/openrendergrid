@@ -191,7 +191,7 @@ def _desktop_entry(exe):
         Exec={exe} launch
         Icon=openrendergrid
         Terminal=false
-        Categories=Graphics;3DGraphics;Utility;
+        Categories=Graphics;3DGraphics;
         Keywords=render;farm;houdini;deadline;
         StartupWMClass=openrendergrid
         StartupNotify=true

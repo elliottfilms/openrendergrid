@@ -242,7 +242,7 @@ def _restore(path):
     with tarfile.open(path) as t:
         for m in t.getmembers():                                   # never write outside ~/.farm
             if m.name.startswith(("/", "..")) or ".." in m.name.split("/"): raise UpdateError("backup archive contains unsafe paths")
-        t.extractall(P.FARM_DIR)
+        t.extractall(P.FARM_DIR, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
 
 def rollback(restart=True):
