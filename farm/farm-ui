@@ -235,7 +235,7 @@ def poll_once():
             workers.append({"name": n, "state": "No worker", "cores": h.get("cores", ""), "gpu": h.get("gpu", ""),
                             "load": h.get("load", ""), "live": True, "rendering": [], "share": {}, "ip": ""})
     STATE.update(ts=time.time(), farm="up" if workers else "down", workers=workers, jobs=jlist,
-                 split={"total": split_total, "jobs": split_jobs}, hfs=sorted(hfs_hosts(), reverse=True), hfsHosts=hfs_hosts(), host=ME, licences=licences())
+                 split={"total": split_total, "jobs": split_jobs}, hfs=sorted(hfs_hosts(), reverse=True), hfsHosts=hfs_hosts(), host=ME, licences=licences(), app=app_info())
     # compact snapshot for the on-screen beacons (read by farm-beacon on every machine)
     snap = {"ts": time.time(), "workers": {w["name"]: {"state": w["state"], "rendering": w["rendering"], "load": w["load"]} for w in workers},
             "jobs": [{k: j[k] for k in ("name", "status", "done", "total")} for j in jlist if j["status"] in ("Rendering", "Active", "Suspended")][-3:],
@@ -761,6 +761,38 @@ def existing(d, name_tpl):
 
 
 # ------------------------------------------------------------------ farm control + beacons
+def app_info():
+    """Version and update state for the dashboard header (cheap: reads three small files)."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import farm_update as U
+        i, c, st = U.installed(), U._json(U.CHECKED, {}) or {}, U._json(U.STATUS, {}) or {}
+        return {"version": i.get("version"), "commit": (i.get("commit") or "")[:8], "branch": i.get("branch"), "update": c.get("status"),
+                "commits": c.get("commits"), "whats_new": c.get("whats_new", [])[:10], "note": c.get("note") or c.get("error"),
+                "checked": c.get("checked"), "run": {"state": st.get("state"), "msg": st.get("msg"), "ts": st.get("ts")}}
+    except Exception as e:
+        return {"error": str(e)[:120]}
+
+
+def run_update(action):
+    """check: ask GitHub (quick, in a thread).  apply: run the updater as its own process; when it has installed a new version, restart this backend."""
+    if action == "check":
+        def go():
+            try:
+                import farm_update as U; U.check()
+            except Exception: pass
+        threading.Thread(target=go, daemon=True).start(); return {"started": True}
+    if action != "apply": return {"error": "bad request"}
+    def go():
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "farm_app.py"), "update", "--apply", "--no-restart"],
+                           capture_output=True, text=True, timeout=1200)
+        try:
+            import farm_update as U; st = U._json(U.STATUS, {}) or {}
+        except Exception: st = {}
+        if r.returncode == 0 and str(st.get("msg", "")).startswith("updated"):
+            time.sleep(2); os._exit(0)          # the service manager starts the new code a few seconds later
+    threading.Thread(target=go, daemon=True).start(); return {"started": True}
+
+
 def bg_run(cmd):
     threading.Thread(target=lambda: subprocess.run(cmd, capture_output=True, timeout=300), daemon=True).start()
 
@@ -854,6 +886,7 @@ class H(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             return self.send(200, open(f"{FARM}/ui/index.html", "rb").read(), "text/html; charset=utf-8")
         if u.path == "/api/state": return self.send(200, STATE)
+        if u.path == "/api/update/status": return self.send(200, app_info())
         if u.path == "/api/browse": return self.send(200, browse(q.get("path"), q.get("exts", ""), q.get("hidden") == "1"))
         if u.path == "/api/existing": return self.send(200, existing(q.get("dir", ""), q.get("name", "")))
         if u.path == "/api/joblog": return self.send(200, joblog(q.get("id", ""), q.get("n", -1), q.get("tail", 300), q.get("errors") == "1"))
@@ -874,6 +907,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/usd-info": return self.send(200, usd_info(p.get("scene", "")))
             if path == "/api/detect": return self.send(200, detect(p["scene"], p.get("f1", 1)) if under_home(p.get("scene", "/")) else {"error": "scene must be in home"})
             if path == "/api/submit": return self.send(200, submit(p))
+            if path == "/api/update": return self.send(200, run_update(p.get("action")))
             if path == "/api/job":
                 act = p.get("action")
                 if act == "delete_completed":    # "clear all completed jobs": only jobs the farm itself reports as Completed

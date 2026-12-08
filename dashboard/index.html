@@ -103,7 +103,7 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
 </style></head>
 <body>
 <header>
-  <h1>Render Farm</h1><span id="farmPill" class="pill"><i></i><span>Connecting…</span></span><span id="licPill" class="pill" style="display:none" title="Houdini seats on the university licence server (shared with all students). A machine needs a free seat to run any Houdini task."></span>
+  <h1>Render Farm</h1><span id="farmPill" class="pill"><i></i><span>Connecting…</span></span><span id="licPill" class="pill" style="display:none" title="Houdini seats on the university licence server (shared with all students). A machine needs a free seat to run any Houdini task."></span><span id="appPill" class="pill" style="display:none;cursor:pointer" onclick="appPillClick()"></span>
   <div class="spacer"></div>
   <div class="seg" title="Start or stop every worker"><button onclick="farm('up')">Start</button><button onclick="farm('restart')">Restart</button><button onclick="farm('down')">Stop</button></div>
   <button class="btn primary" onclick="openSubmit()">New Render</button>
@@ -209,10 +209,28 @@ function ring(load,cores){const p=Math.min(1,(+load||0)/Math.max(1,+cores||1)),R
   return `<div class="ring"><svg width="58" height="58"><circle cx="29" cy="29" r="${R}" fill="none" stroke="var(--track)" stroke-width="6"/><circle cx="29" cy="29" r="${R}" fill="none" stroke="var(--blue)" stroke-width="6" stroke-linecap="round" stroke-dasharray="${C*p} ${C}"/></svg><b>${Math.round(p*100)}%</b></div>`}
 
 let lastSig='';
+async function appPillClick(){const A=S&&S.app;if(!A)return;
+  if(A.update==='behind'){
+    if(!confirm((A.commits||'Some')+' new change(s) on GitHub:\n\n'+(A.whats_new||[]).map(x=>'  '+x).join('\n')+'\n\nInstall now? The dashboard restarts for a few seconds. Running jobs are not touched, and the update waits until none are rendering.'))return;
+    await api('/api/update',{action:'apply'});toast('Updating…');watchUpdate()}
+  else{await api('/api/update',{action:'check'});toast('Checking GitHub…');setTimeout(async()=>{const a=await api('/api/update/status');toast(a.update==='behind'?'Update available':(a.update==='uptodate'?'You are up to date':(a.note||'Checked')));lastSig=''},4000)}}
+async function watchUpdate(){for(let i=0;i<150;i++){await new Promise(r=>setTimeout(r,2000));
+  try{const a=await api('/api/update/status'),r=a.run||{};
+    if(r.state==='error'){toast('Update failed: '+r.msg);alert('Update failed:\n\n'+r.msg);return}
+    if(r.state==='done'&&!(r.msg||'').startsWith('updated')){toast(r.msg||'Done');return}
+    if(r.state==='done'){toast('Updated - reloading…');setTimeout(()=>location.reload(),9000);return}}
+  catch(e){/* backend restarting: keep trying */}}
+  location.reload()}
 function render(){
   if(!S)return;
-  const sig=JSON.stringify([S.farm,S.workers,S.jobs,S.split,S.licences,typeof splitMode!=='undefined'?splitMode:'',typeof selJob!=='undefined'?selJob:'',typeof openJobId!=='undefined'?openJobId:'']);
+  const sig=JSON.stringify([S.farm,S.workers,S.jobs,S.split,S.licences,S.app,typeof splitMode!=='undefined'?splitMode:'',typeof selJob!=='undefined'?selJob:'',typeof openJobId!=='undefined'?openJobId:'']);
   if(sig===lastSig)return;lastSig=sig;     /* nothing changed: do not rebuild (and re-lay-out) the whole page every poll */
+  const A=S.app,ap=$('#appPill');
+  if(A&&!A.error){ap.style.display='';const run=A.run&&A.run.state==='running';
+    ap.title=run?A.run.msg:(A.update==='behind'?'Click to see what is new and install it':'Click to check GitHub for updates');
+    ap.style.color=run?'#0a84ff':(A.update==='behind'?'#ff9f0a':'');
+    ap.textContent=run?('Updating… '+(A.run.msg||'')):(A.update==='behind'?('Update available ('+A.commits+')'):('v'+(A.version||'?')+(A.commit?' · '+A.commit:'')))}
+  else ap.style.display='none';
   const L=S.licences,lp=$('#licPill');
   if(L){lp.style.display='';lp.className='pill';lp.style.color=L.free>2?'var(--green,#30d158)':(L.free>0?'#ff9f0a':'#ff453a');
     lp.textContent='Houdini seats: '+L.free+' free of '+L.total+(L.ours.length?' · yours: '+L.ours.length+' ('+L.ours.join(', ')+')':'')}

@@ -1,0 +1,103 @@
+"""Everything that differs between operating systems lives here, so the rest of the farm can ask instead of assuming.
+
+Linux is the only fully working platform today. Windows and macOS entries below are the agreed seams for porting
+(see docs/windows.md); they are not tested on those systems yet and each says so.
+"""
+import os, sys, shutil, subprocess, webbrowser
+
+IS_WIN = sys.platform.startswith("win")
+IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+NAME = "windows" if IS_WIN else "macos" if IS_MAC else "linux"
+
+HOME = os.path.expanduser("~")
+FARM_DIR = os.environ.get("ORGRID_HOME") or os.path.join(HOME, ".farm")          # code + small state (same place on every OS)
+BACKUP_DIR = os.path.join(HOME, ".farm-backups")
+CACHE_DIR = os.path.join(HOME, ".farm-cache")
+CODE_DIRS = ("bin", "ui", "houdini", "docs", "tests", "dlwrap")                     # replaced by an update; everything else is user data
+
+
+def exe(name):
+    """Executable file name for this OS (deadlinecommand -> deadlinecommand.exe on Windows)."""
+    return name + (".exe" if IS_WIN else "")
+
+
+def deadline_dir():
+    return os.path.join(HOME, "Thinkbox", "Deadline10")
+
+
+def deadline_command():
+    return os.path.join(deadline_dir(), "bin", exe("deadlinecommand"))
+
+
+def script_cmd(path, *args):
+    """Command list that runs one of the farm's scripts. Windows has no shebang lines, so run it through Python there."""
+    if path.endswith(".py") or IS_WIN:
+        return [sys.executable, path, *args]
+    return [path, *args]
+
+
+def has(cmd):
+    return shutil.which(cmd) is not None
+
+
+def hostname():
+    import socket
+    return socket.gethostname().split(".")[0]
+
+
+def service_backend():
+    """How long-running farm services (database, worker, dashboard) are kept alive on this OS.
+    linux: systemd user units (implemented, farm-svc). windows: Task Scheduler (NOT implemented). macos: launchd (NOT implemented)."""
+    if IS_LINUX and has("systemctl"):
+        return "systemd-user"
+    return None
+
+
+def notify(title, message):
+    """Desktop notification; silent no-op when the OS has no way to show one."""
+    try:
+        if IS_LINUX and has("notify-send"):
+            subprocess.run(["notify-send", "-a", "OpenRenderGrid", "-i", "openrendergrid", title, message], timeout=5)
+        elif IS_MAC:
+            subprocess.run(["osascript", "-e", f'display notification "{message}" with title "{title}"'], timeout=5)
+        elif IS_WIN:    # untested: a balloon-less fallback that always works
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"Add-Type -AssemblyName PresentationFramework;[void][System.Windows.MessageBox]::Show('{message}','{title}')"], timeout=60)
+    except Exception:
+        pass
+
+
+def _browsers():
+    if IS_WIN:       # untested
+        pf = [os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")]
+        c = [os.path.join(p, r"Google\Chrome\Application\chrome.exe") for p in pf] + [os.path.join(p, r"Microsoft\Edge\Application\msedge.exe") for p in pf]
+        return [x for x in c if os.path.exists(x)]
+    if IS_MAC:       # untested
+        return [x for x in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",) if os.path.exists(x)]
+    return [p for p in (shutil.which("google-chrome"), shutil.which("google-chrome-stable"), shutil.which("chromium"), shutil.which("chromium-browser")) if p]
+
+
+def open_app_window(url):
+    """Open the dashboard in its own chrome-less window (like an app) when a Chromium-family browser exists, else a normal browser tab."""
+    for b in _browsers():
+        try:
+            args = [b, f"--app={url}"] + (["--class=openrendergrid"] if IS_LINUX else [])
+            subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=not IS_WIN)
+            return "app-window"
+        except Exception:
+            continue
+    try:
+        webbrowser.open(url, new=1)
+        return "browser-tab"
+    except Exception:
+        return None
+
+
+def install_prefix():
+    """Where per-user launchers go."""
+    if IS_WIN:
+        return os.path.join(os.environ.get("APPDATA", HOME), "Microsoft", "Windows", "Start Menu", "Programs")
+    if IS_MAC:
+        return os.path.join(HOME, "Applications")
+    return os.path.join(os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share")), "applications")
