@@ -1,6 +1,6 @@
 """orgrid - the OpenRenderGrid app: starts the farm, opens its dashboard, keeps it updated.
 
-  orgrid                 start the farm if needed and open the dashboard window   (what the app icon runs)
+  orgrid                 start the farm if needed and open the dashboard in your default browser (what the app icon runs)
   orgrid status          one-screen summary: farm, machines, jobs, Houdini seats, version, updates
   orgrid stop            stop the farm on every machine (asks first)
   orgrid update          check GitHub and install a newer version      (see: orgrid update --help)
@@ -100,7 +100,8 @@ def cmd_launch(a):
     if not url:
         P.notify("OpenRenderGrid", f"The farm did not come up. Details: {LOG}")
         log(f"The dashboard did not come up in time. See {LOG}"); raise SystemExit(1)
-    how = P.open_app_window(url)
+    window = (U._json(os.path.join(P.FARM_DIR, "app.json"), {}) or {}).get("window", "browser")     # "browser" (default) or "app" (own chrome-less window)
+    how = (P.open_app_window(url) if window == "app" else P.open_default_browser(url)) or P.open_app_window(url)
     log(f"dashboard open at {url} ({how})")
     if upd: upd.join(20)
     c = U._json(U.CHECKED, {}) or {}

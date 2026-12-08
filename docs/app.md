@@ -12,7 +12,7 @@ This adds `OpenRenderGrid` to the applications menu (press Super and type its na
 3. If the database machine (`~/.farm/dbhost`) cannot be reached it says so and does **not** start anything: switch that machine on and click again.
 4. At most once a day it quietly checks GitHub and shows a notification if an update exists.
 
-The window is Chrome/Chromium in `--app` mode when available, otherwise a normal browser tab.
+The dashboard opens in your default web browser. To get its own chrome-less window instead (Chrome/Chromium `--app` mode), create `~/.farm/app.json` containing `{"window": "app"}`.
 
 ## Updates
 ```bash

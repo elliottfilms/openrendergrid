@@ -94,6 +94,17 @@ def open_app_window(url):
         return None
 
 
+def open_default_browser(url):
+    """Open the URL in the user's default web browser (a new tab in the window they already use)."""
+    try:
+        if IS_LINUX and os.path.exists("/usr/bin/xdg-open"):      # the system one; a PATH entry may point at some app's own wrapper
+            subprocess.Popen(["/usr/bin/xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            return "default-browser"
+        return "default-browser" if webbrowser.open(url, new=2) else None
+    except Exception:
+        return None
+
+
 def install_prefix():
     """Where per-user launchers go."""
     if IS_WIN:
