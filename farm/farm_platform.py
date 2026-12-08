@@ -105,6 +105,33 @@ def open_default_browser(url):
         return None
 
 
+def pid_alive(pid):
+    """Is this process id running? (Never os.kill(pid, 0) on Windows: there it terminates the process.)"""
+    if not pid: return False
+    if IS_WIN:
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True).stdout
+        return f'"{pid}"' in out
+    try:
+        os.kill(pid, 0); return True
+    except OSError:
+        return False
+
+
+def kill_tree(pid):
+    if IS_WIN: subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    else:
+        try: os.kill(pid, 15)
+        except OSError: pass
+
+
+def detached_popen(cmd, log_path, env=None, cwd=None):
+    """Start a long-running child that survives this process and writes to a log file (Windows: no console window)."""
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    lf = open(log_path, "ab")
+    kw = {"creationflags": 0x00000008 | 0x00000200 | 0x08000000} if IS_WIN else {"start_new_session": True}   # DETACHED | NEW_PROCESS_GROUP | NO_WINDOW
+    return subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, cwd=cwd, **kw)
+
+
 def install_prefix():
     """Where per-user launchers go."""
     if IS_WIN:

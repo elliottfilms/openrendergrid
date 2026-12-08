@@ -3,6 +3,7 @@
 **Status: not working on Windows.** Nothing here has been run on Windows. What exists:
 
 - `farm/farm_platform.py`: the single place that answers "what does this OS do?" (paths, `.exe` names, how to run a script, how to open a browser window, notifications, where launchers go). New code (`orgrid`, the updater) uses it; the existing scripts do not yet.
+- `farm/farm_win.py`: one-PC bring-up (database + Deadline worker as the current user, no admin, no services). **Written, never run on Windows.**
 - `orgrid install` has an **untested** Windows branch that creates a Start Menu shortcut.
 - `orgrid`, the updater and their tests use only the Python standard library and `git`, so they are the first pieces that should run unchanged on Windows.
 
