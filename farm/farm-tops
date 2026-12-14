@@ -144,6 +144,11 @@ def inspect(hip, counts=False):
 
 
 def cook(hip, target, clean=False, spread=False, hosts=""):
+    if spread:       # the cook itself occupies one worker; its work items need ANOTHER one. With only this machine they would wait forever.
+        import socket as _sk; me0 = _sk.gethostname().split(".")[0]
+        if not [h for h in hosts.split(",") if h and h != me0]:
+            spread = False
+            print("[farm-tops] NOTE: no other machine is available, so this cook runs on this machine only (spreading would deadlock the single worker)", flush=True)
     if spread:   # Deadline Scheduler TOP: its deadlinecommand starts with an empty env, so point it at our wrapper
         os.environ["DEADLINE_PATH"] = os.path.expanduser("~/.farm/dlwrap")
     load(hip); n = hou.node(target)

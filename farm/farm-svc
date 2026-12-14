@@ -8,7 +8,7 @@ start_one() {
   systemctl --user is-active --quiet $u && { echo "$1: already running"; return; }
   systemctl --user reset-failed $u 2>/dev/null
   case $1 in
-    mongod) pkill -u $USER -x mongod 2>/dev/null && sleep 3
+    mongod) mkdir -p /var/tmp/$USER-deadline-db; pkill -u $USER -x mongod 2>/dev/null && sleep 3
             systemd-run --user -q --unit=$u --collect -p Restart=always -p RestartSec=5 \
               $HOME/Thinkbox/mongo/bin/mongod --dbpath /var/tmp/$USER-deadline-db --bind_ip 127.0.0.1 --port 27017 \
               --logpath $HOME/Thinkbox/logs/mongod.log --logappend ;;
