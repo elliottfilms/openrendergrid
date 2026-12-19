@@ -153,6 +153,14 @@ class Environment(Base):
         dups = [r for r, x in e.m["files"].items() if x.get("dup_of")]; self.assertEqual(len(dups), 2)
         e, r = self.run_engine(); self.assertEqual(r, "completed"); self.assertEqual(tree_hashes(self.src), tree_hashes(self.dst))
 
+    def test_many_duplicates_with_many_streams_do_not_race(self):
+        blob = os.urandom(2 * MiB)
+        for i in range(24): open(f"{self.src}/sub/dup{i}.exr", "wb").write(blob)
+        for rnd in range(5):
+            shutil.rmtree(self.dst, ignore_errors=True); mp = f"{self.mp}.{rnd}"
+            e = T.Engine(mp, self.src, self.dst, **{**OPT, "streams": 8}); self.assertEqual(e.run(), "completed", [x.get("error") for x in e.m["files"].values() if x.get("error")])
+            self.assertEqual(tree_hashes(self.src), tree_hashes(self.dst))
+
     def test_throttle_limits_the_rate(self):
         import time; open(self.src + "/rate.bin", "wb").write(os.urandom(3 * MiB))
         sub = os.path.join(self.t, "s2"); os.makedirs(sub); shutil.copy(self.src + "/rate.bin", sub)

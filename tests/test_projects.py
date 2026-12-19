@@ -91,6 +91,12 @@ class Flow(unittest.TestCase):
         S.probe = lambda base, **k: {**real(base, **k), "free_bytes": 1 * MiB}; self.addCleanup(setattr, S, "probe", real)
         r = PR.begin_stage(aid, "transfer:test", "whole", ["w1"]); self.assertIn("Not enough space", r["error"]); self.assertEqual(PR.store().list(), [])
 
+    def test_a_failure_while_starting_leaves_a_failed_removable_project_not_a_stuck_one(self):
+        aid, a = self.analyze(); real = PR.start_service
+        PR.start_service = lambda rec: (_ for _ in ()).throw(RuntimeError("systemd unavailable")); self.addCleanup(setattr, PR, "start_service", real)
+        r = PR.begin_stage(aid, "transfer:test", "whole", ["w1"]); self.assertIn("systemd unavailable", r["error"])
+        rec = PR.store().list()[0]; self.assertEqual(rec["state"], "failed"); self.assertIn("deleting", J.ALLOWED["failed"])
+
     def test_external_drive_cannot_be_a_destination(self):
         aid, a = self.analyze(); self.assertIn("error", PR.begin_stage(aid, "ext:CITY", "whole", ["w1"]))
 

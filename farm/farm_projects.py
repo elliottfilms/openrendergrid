@@ -106,11 +106,16 @@ def begin_stage(aid, location_id, mode, workers, st=None):
     if pr["free_bytes"] < need * 1.1: return {"error": f"Not enough space on {location_id}: {need / 2**30:.1f} GiB needed, {pr['free_bytes'] / 2**30:.1f} GiB free."}
     rec = st.create(os.path.basename(a["project_root"].rstrip("/")) or "project", a["source"], base, mode, a["hip_rel"], need, a["summary"]["whole_project_files"],
                     plan={"location": location_id, "probe": pr, "workers": workers})
-    st.transition(rec["id"], "inspecting", "analysis attached"); st.transition(rec["id"], "awaiting-confirmation", "user confirmed the package")
-    os.makedirs(os.path.dirname(_manifest_path(rec)), exist_ok=True)
-    T._atomic_write(os.path.join(os.path.dirname(_manifest_path(rec)), rec["id"] + ".deps.json"), a)
-    st.transition(rec["id"], "transferring", f"to {location_id}")
-    start_service(rec)
+    try:
+        st.transition(rec["id"], "inspecting", "analysis attached"); st.transition(rec["id"], "awaiting-confirmation", "user confirmed the package")
+        os.makedirs(os.path.dirname(_manifest_path(rec)), exist_ok=True)
+        T._atomic_write(os.path.join(os.path.dirname(_manifest_path(rec)), rec["id"] + ".deps.json"), a)
+        st.transition(rec["id"], "transferring", f"to {location_id}")
+        start_service(rec)
+    except Exception as e:           # never leave a half-created project behind: mark it failed (and removable) and say why
+        try: st.transition(rec["id"], "failed", f"could not start the transfer: {e}")
+        except Exception: pass
+        return {"error": f"Could not start staging: {e}"}
     return {"id": rec["id"]}
 
 

@@ -16,9 +16,9 @@ from farm_transfer import _atomic_write
 STATES = ["preparing", "inspecting", "awaiting-confirmation", "transferring", "verifying", "staged", "queued", "rendering",
           "completed", "failed", "awaiting-cleanup", "archived", "deleting", "deleted"]
 ALLOWED = {
-    "preparing": {"inspecting", "failed", "deleted"},
-    "inspecting": {"awaiting-confirmation", "failed", "deleted"},
-    "awaiting-confirmation": {"transferring", "inspecting", "deleted"},
+    "preparing": {"inspecting", "failed", "deleting", "deleted"},
+    "inspecting": {"awaiting-confirmation", "failed", "deleting", "deleted"},
+    "awaiting-confirmation": {"transferring", "inspecting", "deleting", "deleted"},
     "transferring": {"verifying", "failed", "awaiting-confirmation", "deleting"},
     "verifying": {"staged", "transferring", "failed", "deleting"},
     "staged": {"queued", "awaiting-cleanup", "archived", "transferring", "verifying", "deleting"},
@@ -223,19 +223,29 @@ def hold_lease(scene, interval=60):
 
 
 class _Lock:
+    """Per-project lock: an EMPTY directory (mkdir is atomic everywhere, including NFS). Release frees the NAME immediately by renaming it away,
+    because on the NTFS transfer drives a removed directory can linger for a moment and would otherwise block the next writer."""
     def __init__(self, store_, pid): self.s, self.pid = store_, pid
+
     def __enter__(self):
         base = self.s._index().get(self.pid, {}).get("base")
         if not base: raise StoreError(f"unknown project {self.pid}")
         self.p = self.s.rec_path(base, self.pid) + ".lock"
-        for _ in range(100):
+        for _ in range(200):
             try:
-                os.mkdir(self.p); open(os.path.join(self.p, "owner"), "w").write(f"{socket.gethostname()} {os.getpid()}"); return self
+                os.mkdir(self.p); return self
             except FileExistsError:
                 try:
-                    if time.time() - os.path.getmtime(self.p) > 600: shutil.rmtree(self.p, ignore_errors=True)       # stale (a crashed writer)
+                    if time.time() - os.path.getmtime(self.p) > 600: self._free()                       # stale (a crashed writer)
                 except OSError: pass
                 time.sleep(0.05)
         raise StoreError("project is being changed by another process; try again")
-    def __exit__(self, *a): shutil.rmtree(self.p, ignore_errors=True)
 
+    def _free(self):
+        gone = f"{self.p}.gone-{os.getpid()}-{secrets.token_hex(3)}"
+        try: os.rename(self.p, gone)                                                                      # atomic: frees the name at once
+        except OSError: return
+        try: os.rmdir(gone)
+        except OSError: pass                                                                              # a leftover '*.gone-*' folder is harmless
+
+    def __exit__(self, *a): self._free()

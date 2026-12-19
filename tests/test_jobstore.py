@@ -58,6 +58,19 @@ class Lifecycle(StoreCase):
         r = self.make(); os.remove(self.store.rec_path(self.base, r["id"]))
         row = self.store.list()[0]; self.assertEqual(row["state"], "unreachable")
 
+    def test_lock_release_works_even_if_the_filesystem_cannot_remove_the_folder_yet(self):
+        r = self.make(); real = os.rmdir
+        def flaky(p, *a, **k):
+            if ".lock" in str(p): raise OSError(39, "Directory not empty (simulated delayed delete on NTFS)")
+            return real(p, *a, **k)
+        os.rmdir = flaky; self.addCleanup(setattr, os, "rmdir", real)
+        for s in ("queued", "rendering", "completed"): self.store.transition(r["id"], s)                      # every release must still free the lock name
+        self.assertEqual(self.store.get(r["id"])["state"], "completed")
+
+    def test_many_rapid_transitions(self):
+        r = self.make()
+        for _ in range(40): self.store.job_state(r["id"], "j1", "queued")
+
     def test_stale_lock_from_a_crashed_writer_does_not_block_forever(self):
         r = self.make(); lock = self.store.rec_path(self.base, r["id"]) + ".lock"; os.mkdir(lock); old = time.time() - 3600; os.utime(lock, (old, old))
         self.assertEqual(self.store.transition(r["id"], "queued")["state"], "queued")

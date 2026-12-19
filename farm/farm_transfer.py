@@ -105,7 +105,7 @@ class Engine:
         self.opt = {**DEFAULTS, **{k: v for k, v in opt.items() if v is not None}}
         self.hook = hook or (lambda *a, **k: None); self.only = set(only) if only is not None else None; self.rehash = rehash      # rehash: do not trust size+mtime, re-read the SOURCE and compare content
         self.lock = threading.RLock(); self.last_save = 0; self.cancel_flag = manifest_path + ".cancel"
-        self.throttle = Throttle(self.opt["max_mibs"]); self.speed = []; self.stop = None
+        self.throttle = Throttle(self.opt["max_mibs"]); self.speed = []; self.stop = None; self.flocks = {}
         m = load_manifest(manifest_path)
         if m and (m.get("src") != self.src or m.get("dst") != self.dst):
             raise ValueError("this manifest belongs to a different source/destination")
@@ -293,7 +293,15 @@ class Engine:
         if sha256_file(part) != want: os.remove(part); raise IOError(f"duplicate copy of {rel} does not match")
         e["sha"] = want; os.replace(part, d); self._stamp(d, e); self._sent(e, e["size"])
 
+    def _flock(self, rel):
+        with self.lock: return self.flocks.setdefault(rel, threading.RLock())
+
     def process(self, rel):
+        """One file at a time per path: a duplicate's thread may need the original that another thread is already copying (two writers on one
+        .orgrid-part file raced and one rename found it gone: seen on a real 6,637-file project)."""
+        with self._flock(rel): return self._process(rel)
+
+    def _process(self, rel):
         e = self.m["files"][rel]
         if e["state"] in ("verified", "removed-at-source"): return
         if self.stop: raise self.stop
@@ -306,7 +314,7 @@ class Engine:
         except OSError as ex:
             self._io_error(ex)
         e["sent"] = 0; e["state"] = "copying"
-        if e.get("dup_of") and self.m["files"][e["dup_of"]]["state"] != "verified": self.process(e["dup_of"])
+        if e.get("dup_of"): self.process(e["dup_of"])                      # waits for (or does) the original; returns at once when it is already verified
         {"large": self.copy_large}.get(e["kind"], self.copy_dup if e.get("dup_of") else self.copy_small)(rel, e)
         e["state"] = "verified"; e["sent"] = e["size"]; e.pop("error", None); self.hook("file_done", rel=rel)
 
