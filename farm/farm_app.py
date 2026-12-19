@@ -61,13 +61,30 @@ def reach_dashboard():
     return None
 
 
-def db_reachable(host):
+def db_state(host):
+    """('up'|'off'|'blocked', detail). 'off' = switched off / not on the network (safe to take over). 'blocked' = the machine answers but will not
+    let us in (unknown host key, refused login): taking over would split the farm, so that is reported instead."""
     import socket
-    try:
-        socket.gethostbyname(host)
-        return ssh(host, "true", timeout=15).returncode == 0
-    except Exception:
-        return False
+    try: socket.gethostbyname(host)
+    except OSError: return "off", "its name is no longer on the network"
+    try: r = ssh(host, "true", timeout=20)
+    except subprocess.TimeoutExpired: return "off", "it does not answer"
+    if r.returncode == 0: return "up", ""
+    e = (r.stderr or "").lower()
+    if any(k in e for k in ("host key verification failed", "identification has changed", "permission denied")): return "blocked", (r.stderr or "").strip().splitlines()[-1][:160]
+    return "off", (r.stderr or "").strip().splitlines()[-1][:120] if (r.stderr or "").strip() else "it does not answer"
+
+
+def db_reachable(host):
+    return db_state(host)[0] == "up"
+
+
+def set_dbhost(new, reason):
+    """Point the whole farm (the shared ~/.farm/dbhost) at `new`. The old value is kept in dbhost.history; the old database is never touched."""
+    old = dbhost()
+    with open(os.path.join(P.FARM_DIR, "dbhost.history"), "a") as f: f.write(f"{time.strftime('%F %T')} {old} -> {new} ({reason})\n")
+    with open(os.path.join(P.FARM_DIR, "dbhost"), "w") as f: f.write(new + "\n")
+    log(f"farm database machine changed: {old} -> {new} ({reason})")
 
 
 def start_farm():
@@ -91,11 +108,16 @@ def cmd_launch(a):
         upd = threading.Thread(target=lambda: U.check(), daemon=True); upd.start()
     url = reach_dashboard()
     if not url:
-        db = dbhost()
-        if db != P.hostname() and not db_reachable(db):
-            msg = (f"The farm's database machine, {db}, cannot be reached (switched off or off the network). Switch it on and open the app again. "
-                   f"To run the farm from a different machine, change the name in {os.path.join(P.FARM_DIR, 'dbhost')}; that starts with an empty job history.")
-            log(msg); P.notify("OpenRenderGrid: farm not started", msg); raise SystemExit(1)
+        db, me = dbhost(), P.hostname()
+        if db != me:
+            state, why = db_state(db)
+            if state == "blocked":
+                msg = (f"{db} is on, but this machine is not allowed in ({why}). Fix that (for example run: ssh {db}  once and answer yes), "
+                       f"then click the app again. Nothing was started so the farm is not split in two.")
+                log(msg); P.notify("OpenRenderGrid: farm not started", msg); raise SystemExit(1)
+            if state == "off":                      # the usual lab case: the machine that hosted the farm is off, so this one hosts it (works with a single machine)
+                set_dbhost(me, f"{db} is not reachable: {why}")
+                P.notify("OpenRenderGrid", f"{db} is off, so this machine is now running the farm. Jobs from {db}'s database stay there and return if you switch it back.")
         url = start_farm()
     if not url:
         P.notify("OpenRenderGrid", f"The farm did not come up. Details: {LOG}")

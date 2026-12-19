@@ -7,6 +7,7 @@
 ## 0.2.0 – unreleased
 - App: `orgrid` launcher and desktop entry (`orgrid install`), starts the farm and opens the dashboard in its own window; `status`, `stop`.
 - Online updates from GitHub (`orgrid update`, dashboard header button): tests the new version first, waits for running jobs, keeps a backup, never downgrades, `orgrid rollback`.
+- App: clicking it now takes over as the farm host when the previous host is off (single machine is fine) and always opens the default browser.
 - Dashboard: version / update pill, Houdini seat counter, faster polling, instant button feedback, summarised task grid.
 - PDG: tasks now get the real HOME/USER (they ran as root, so `$HOME` output paths broke); spread cooks respect free Houdini seats; Service cook type is run out-of-process.
 - Windows groundwork: `farm_platform.py` seam and `docs/windows.md` (not working on Windows yet).

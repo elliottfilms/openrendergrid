@@ -101,5 +101,57 @@ class Updater(unittest.TestCase):
         self.assertEqual(P.script_cmd("/x/a.py")[0], sys.executable)
 
 
+class Launch(unittest.TestCase):
+    """What the app icon does when the farm's database machine is off (the normal lab situation) or merely not reachable by us."""
+    def setUp(self):
+        import farm_app as A
+        for obj, names in ((A, ("reach_dashboard", "start_farm", "db_state", "ssh", "LOG")), (A.P, ("FARM_DIR", "open_default_browser", "notify", "hostname")), (A.U, ("check_due",))):
+            for n in names: self.addCleanup(setattr, obj, n, getattr(obj, n))
+        self.A = A; A.P.FARM_DIR = tempfile.mkdtemp(dir=TMP); A.LOG = os.path.join(A.P.FARM_DIR, "app.log")
+        open(os.path.join(A.P.FARM_DIR, "dbhost"), "w").write("oldhost\n")
+        self.opened = []; self.started = []; self.notes = []
+        A.reach_dashboard = lambda: self.url; A.start_farm = lambda: (self.started.append(1), "http://127.0.0.1:8765")[1]
+        A.P.open_default_browser = lambda u: self.opened.append(u) or "default-browser"; A.P.notify = lambda t, m: self.notes.append((t, m))
+        A.P.hostname = lambda: "thispc"; A.U.check_due = lambda hours=None: False
+        self.url = None
+
+    def launch(self):
+        import argparse; self.A.cmd_launch(argparse.Namespace(quiet=True))
+
+    def test_database_machine_off_this_machine_takes_over_and_opens_the_browser(self):
+        self.A.db_state = lambda h: ("off", "its name is no longer on the network"); self.launch()
+        self.assertEqual(open(os.path.join(self.A.P.FARM_DIR, "dbhost")).read().strip(), "thispc")
+        self.assertEqual(self.started, [1]); self.assertEqual(self.opened, ["http://127.0.0.1:8765"])
+        self.assertIn("oldhost -> thispc", open(os.path.join(self.A.P.FARM_DIR, "dbhost.history")).read())
+
+    def test_machine_that_is_on_but_refuses_us_is_not_taken_over(self):
+        self.A.db_state = lambda h: ("blocked", "Host key verification failed.")
+        with self.assertRaises(SystemExit): self.launch()
+        self.assertEqual(open(os.path.join(self.A.P.FARM_DIR, "dbhost")).read().strip(), "oldhost"); self.assertEqual(self.started, []); self.assertEqual(self.opened, [])
+
+    def test_database_machine_up_just_starts_the_farm_there_and_opens(self):
+        self.A.db_state = lambda h: ("up", ""); self.launch()
+        self.assertEqual(open(os.path.join(self.A.P.FARM_DIR, "dbhost")).read().strip(), "oldhost"); self.assertEqual(self.started, [1]); self.assertEqual(len(self.opened), 1)
+
+    def test_farm_already_running_only_opens_the_browser(self):
+        self.url = "http://127.0.0.1:8765"; self.A.db_state = lambda h: self.fail("must not probe anything"); self.launch()
+        self.assertEqual(self.started, []); self.assertEqual(self.opened, [self.url])
+
+    def test_this_machine_is_already_the_database_machine(self):
+        open(os.path.join(self.A.P.FARM_DIR, "dbhost"), "w").write("thispc\n"); self.A.db_state = lambda h: self.fail("no probe needed"); self.launch()
+        self.assertEqual(self.started, [1]); self.assertFalse(os.path.exists(os.path.join(self.A.P.FARM_DIR, "dbhost.history")))
+
+    def test_ssh_failure_classification(self):
+        import subprocess as sp
+        mk = lambda rc, err: sp.CompletedProcess([], rc, "", err)
+        for err, want in (("Host key verification failed.", "blocked"), ("Permission denied (publickey).", "blocked"), ("ssh: connect to host x port 22: Connection timed out", "off"),
+                          ("ssh: connect to host x port 22: No route to host", "off")):
+            self.A.ssh = lambda h, c, timeout=15, mk=mk, err=err: mk(255, err); self.A.socket_ok = True
+            import socket; real = socket.gethostbyname; socket.gethostbyname = lambda h: "10.0.0.1"
+            try: self.assertEqual(self.A.db_state("x")[0], want, err)
+            finally: socket.gethostbyname = real
+        self.assertEqual(self.A.db_state("definitely-not-a-real-host-name-xyz")[0], "off")
+
+
 if __name__ == "__main__":
     unittest.main()

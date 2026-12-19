@@ -9,7 +9,7 @@ This adds `OpenRenderGrid` to the applications menu (press Super and type its na
 ## What the icon does
 1. If the dashboard is already reachable (directly, or through an SSH tunnel it opens for you) it opens it in its own window.
 2. If not, it runs `farm-up` (database, workers, dashboard on every machine) and opens the window when the dashboard answers. This takes about a minute.
-3. If the database machine (`~/.farm/dbhost`) cannot be reached it says so and does **not** start anything: switch that machine on and click again.
+3. If the machine that hosted the farm (`~/.farm/dbhost`) is switched off or no longer on the network, **this machine takes over automatically** and starts the farm itself, so it works with a single machine. The change is logged in `~/.farm/dbhost.history`; the old machine's database and job history are not touched and are used again if you point `dbhost` back at it. If that machine is on but will not let this one in (for example an unknown ssh host key), nothing is started and the message says what to fix, so the farm is never split in two.
 4. At most once a day it quietly checks GitHub and shows a notification if an update exists.
 
 The dashboard opens in your default web browser. To get its own chrome-less window instead (Chrome/Chromium `--app` mode), create `~/.farm/app.json` containing `{"window": "app"}`.
