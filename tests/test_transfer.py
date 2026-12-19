@@ -66,6 +66,12 @@ class Copy(Base):
         done = []; T.Engine(self.mp, self.src, self.dst, hook=lambda ev, **k: done.append(k["rel"]) if ev == "file_done" else None, **OPT).run()
         self.assertEqual(done, ["caches/huge.vdb"]); self.assertEqual(tree_hashes(self.src), tree_hashes(self.dst))
 
+    def test_empty_folders_are_part_of_the_project(self):
+        os.makedirs(self.src + "/Config/Layouts"); os.makedirs(self.src + "/render/empty/deeper")
+        self.run_engine()
+        for d in ("Config/Layouts", "render/empty/deeper", "sub/deep", "caches"): self.assertTrue(os.path.isdir(os.path.join(self.dst, d)), d)
+        shutil.rmtree(self.dst + "/Config"); e = T.Engine(self.mp, self.src, self.dst, **OPT); e.verify(); self.assertTrue(os.path.isdir(self.dst + "/Config/Layouts"))
+
     def test_progress_fields(self):
         e, _ = self.run_engine(); p = T.load_manifest(self.mp)["progress"]
         for k in ("bytes_total", "bytes_done", "files_total", "files_done", "mib_per_s", "eta_s", "files_failed"): self.assertIn(k, p)

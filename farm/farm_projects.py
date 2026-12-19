@@ -196,12 +196,27 @@ def prepare_submit(pid, live_workers, st=None, probe=None):
     return {"scene": os.path.join(rec["root"], rec["hip"]), "workers": ok, "excluded": excluded, "out_base": os.path.join(S.managed_root(base), "out", pid), "base": base}
 
 
-def sync_jobs(jobs, st=None):
-    """Mirror Deadline's job states onto the projects that own those jobs (queued / rendering / completed / failed)."""
+def sync_jobs(jobs, st=None, lookup=None):
+    """Mirror Deadline's job states onto the projects that own those jobs (queued / rendering / completed / failed).
+    `lookup(job_id)` asks Deadline about a job that is not in the recent list: its status, or None when the job no longer exists
+    (a deleted job must not keep a project locked forever)."""
     st = st or store(); status = {j["id"]: str(j.get("status", "")).lower() for j in jobs}
     for r in st.list():
         if not r.get("jobs") or r.get("state") in ("deleted", "deleting", "unreachable"): continue
-        seen = [status[j] for j in r["jobs"] if j in status]
+        for jid, j in r["jobs"].items():
+            if jid not in status and j.get("state") in J.ACTIVE_JOB_STATES and lookup:
+                got = lookup(jid)
+                status[jid] = "gone" if got is None else str(got).lower()
+        if all(r["jobs"][j].get("state") == "gone" or status.get(j) == "gone" for j in r["jobs"]):
+            for jid in r["jobs"]:
+                if r["jobs"][jid].get("state") != "gone":
+                    try: st.job_state(r["id"], jid, "gone")
+                    except J.StoreError: pass
+            if r["state"] in ("queued", "rendering"):
+                try: st.transition(r["id"], "staged", "its render jobs no longer exist")
+                except J.StoreError: pass
+            continue
+        seen = [status[j] for j in r["jobs"] if j in status and status[j] != "gone"]
         for jid in r["jobs"]:
             if jid in status and r["jobs"][jid].get("state") != status[jid]:
                 try: st.job_state(r["id"], jid, status[jid])

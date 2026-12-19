@@ -89,6 +89,13 @@ def scan(src):
                 st = e.stat(follow_symlinks=False); yield r, st.st_size, st.st_mtime_ns, None
 
 
+def scan_dirs(src):
+    """Every directory below src (relative), including empty ones: a project's folder structure is part of the project."""
+    for d, ds, _ in os.walk(src):
+        ds[:] = [x for x in ds if not os.path.islink(os.path.join(d, x))]
+        for x in ds: yield os.path.relpath(os.path.join(d, x), src)
+
+
 class Throttle:
     def __init__(self, mibs): self.rate, self.t, self.lock = mibs * MiB, time.time(), threading.Lock()
     def wait(self, nbytes):
@@ -157,6 +164,7 @@ class Engine:
             kind = "large" if size >= self.opt["threshold"] else "small"
             self.m["files"][rel] = {"size": size, "mtime_ns": mtime, "state": "pending", "kind": kind, **({"chunks": [], "chunk_size": self.opt["chunk_size"]} if kind == "large" else {})}
         for rel in [r for r in self.m["files"] if r not in seen]: self.m["files"][rel]["state"] = "removed-at-source"
+        if self.only is None: self.m["dirs"] = sorted(scan_dirs(self.src))
         self.mark_duplicates()
         self.save(True)
 
@@ -327,6 +335,7 @@ class Engine:
             todo = [r for r, e in self.m["files"].items() if e["state"] not in ("verified", "removed-at-source")]
             need = sum(self.m["files"][r]["size"] - (len(self.m["files"][r].get("chunks", [])) * self.m["files"][r].get("chunk_size", 1) if self.m["files"][r]["kind"] == "large" else 0) for r in todo)
             os.makedirs(self.dst, exist_ok=True)
+            for d in self.m.get("dirs", []): os.makedirs(os.path.join(self.dst, d), exist_ok=True)      # empty folders too
             if shutil.disk_usage(self.dst).free < need * 1.02 + (1 << 30): raise OutOfSpace(f"{need / 2**30:.1f} GiB to copy but only {shutil.disk_usage(self.dst).free / 2**30:.1f} GiB free at the destination")
             todo.sort(key=lambda r: -self.m["files"][r]["size"])
             errors = {}
@@ -365,6 +374,8 @@ class Engine:
                 bad.append((rel, str(ex))); e["state"] = "pending"; e["chunks"] = [] if e["kind"] == "large" else e.get("chunks")
             except IOError as ex:
                 bad.append((rel, str(ex))); e["state"] = "pending"; e["chunks"] = [] if e["kind"] == "large" else e.get("chunks")
+        for d in self.m.get("dirs", []):
+            if not os.path.isdir(os.path.join(self.dst, d)): os.makedirs(os.path.join(self.dst, d), exist_ok=True)     # folders are recreated silently, they hold no data
         self.m["state"] = "verified" if not bad else "needs-repair"; self.m["last_verify"] = time.time(); self.save(True)
         return bad
 

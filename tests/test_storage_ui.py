@@ -59,6 +59,13 @@ class Gate(unittest.TestCase):
         self.assertIn("error", ui.storage_post("analyze", {"source": "/etc"})); self.assertIn("error", ui.storage_get("nope", {}))
         self.assertTrue(ui.storage_post("project", {"id": self.rec["id"], "action": "delete", "confirm": True})["deleted"]); self.assertFalse(os.path.isdir(self.rec["root"]))
 
+    def test_a_deleted_job_does_not_keep_the_project_locked(self):
+        ui.storage_gate(self.scene); ui.storage_attach("d" * 24); self.assertTrue(self.st.blockers(self.st.get(self.rec["id"])))
+        PR.sync_jobs([], self.st, lookup=lambda jid: None)                                         # Deadline no longer knows the job
+        rec = self.st.get(self.rec["id"]); self.assertEqual(rec["jobs"]["d" * 24]["state"], "gone"); self.assertEqual(rec["state"], "staged"); self.assertEqual(self.st.blockers(rec), [])
+        ui.storage_gate(self.scene); ui.storage_attach("e" * 24)                                    # a job that Deadline still has stays a blocker
+        PR.sync_jobs([], self.st, lookup=lambda jid: "Rendering"); self.assertEqual(self.st.get(self.rec["id"])["state"], "rendering")
+
     def test_job_states_flow_back_to_the_project(self):
         ui.storage_gate(self.scene); ui.storage_attach("c" * 24)
         PR.sync_jobs([{"id": "c" * 24, "status": "Rendering"}], self.st); self.assertEqual(self.st.get(self.rec["id"])["state"], "rendering")

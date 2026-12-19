@@ -154,6 +154,12 @@ class HoldLease(StoreCase):
         self.assertTrue(any("using it" in b for b in self.store.blockers(self.store.get(r["id"]))))
         done(); self.assertEqual(self.store.active_leases(self.base, r["id"]), [])
 
+    def test_release_leaves_no_lease_behind_even_with_a_fast_heartbeat(self):
+        r = self.make(); scene = os.path.join(r["root"], "shot.hip"); open(scene, "w").write("s")
+        for _ in range(15):
+            done = J.hold_lease(scene, interval=0.001); time.sleep(0.01); done()
+            self.assertEqual(self.store.active_leases(self.base, r["id"]), [])
+
     def test_scene_elsewhere_holds_nothing(self):
         self.assertIsNone(J.hold_lease(self.src + "/shot.hip"))
 

@@ -31,8 +31,8 @@ ALLOWED = {
     "deleting": {"deleted", "failed"},
     "deleted": set(),
 }
-ACTIVE_JOB_STATES = {"queued", "rendering", "active", "suspended", "pending"}
-LEASE_TTL = 15 * 60
+ACTIVE_JOB_STATES = {"queued", "rendering", "active", "suspended", "pending"}      # 'gone' (job deleted in Deadline) and 'completed'/'failed' do not block
+LEASE_TTL = 5 * 60              # the heartbeat is every 60 s: five missed beats = the task is gone
 
 
 class StoreError(Exception):
@@ -129,7 +129,9 @@ class Store:
     def lease(self, base, pid, worker, job):
         """A worker announces it is reading this project. Refreshed while the task runs; ignored once older than the TTL."""
         d = self.lease_dir(base, pid); os.makedirs(d, exist_ok=True)
-        _atomic_write(os.path.join(d, f"{job}.{worker}.json"), {"worker": worker, "job": job, "ts": time.time()})
+        path = os.path.join(d, f"{job}.{worker}.json"); tmp = f"{path}.tmp{os.getpid()}"
+        with open(tmp, "w") as f: json.dump({"worker": worker, "job": job, "ts": time.time()}, f)
+        os.replace(tmp, path)                                    # atomic; deliberately NO .bak copy (a leftover copy would look like a live lease)
 
     def release(self, base, pid, worker, job):
         try: os.remove(os.path.join(self.lease_dir(base, pid), f"{job}.{worker}.json"))
@@ -140,6 +142,7 @@ class Store:
         try: names = os.listdir(d)
         except OSError: return out
         for n in names:
+            if not n.endswith(".json"): continue
             try:
                 l = json.load(open(os.path.join(d, n)))
                 if time.time() - l["ts"] < self.lease_ttl: out.append(l)
@@ -216,8 +219,10 @@ def hold_lease(scene, interval=60):
         while not stop.wait(interval):
             try: st.lease(base, pid, worker, job)
             except OSError: pass
-    threading.Thread(target=beat, daemon=True).start()
-    def done(): stop.set(); st.release(base, pid, worker, job)
+    th = threading.Thread(target=beat, daemon=True); th.start()
+    def done():
+        stop.set(); th.join(5)                      # wait for a heartbeat that may be mid-write, or it would re-create the lease after we removed it
+        st.release(base, pid, worker, job)
     atexit.register(done)
     return done
 

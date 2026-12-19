@@ -885,12 +885,19 @@ def storage_post(what, p):
 _tick = {"sync": 0, "dog": 0}
 
 
+def _job_status(jid):
+    """Status of one job straight from Deadline, or None if Deadline no longer has it."""
+    if not re.fullmatch(r"[0-9a-f]{24}", jid or ""): return None
+    out = dl("-GetJob", jid)
+    return kv(out).get("Status") if "JobID=" in out else None
+
+
 def storage_tick():
     """Every few seconds from the poll loop: mirror job states onto projects; restart transfers whose service died (database machine only)."""
     now = time.time()
     if now - _tick["sync"] > 30:
         _tick["sync"] = now
-        try: PRJ.sync_jobs(STATE.get("jobs", []))
+        try: PRJ.sync_jobs(STATE.get("jobs", []), lookup=_job_status)
         except Exception: pass
     if now - _tick["dog"] > 60 and ME == DBHOST:
         _tick["dog"] = now
