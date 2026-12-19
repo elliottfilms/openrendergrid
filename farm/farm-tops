@@ -144,6 +144,10 @@ def inspect(hip, counts=False):
 
 
 def cook(hip, target, clean=False, spread=False, hosts=""):
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import farm_jobstore; farm_jobstore.hold_lease(hip)
+    except Exception as _e:
+        print(f"(storage lease not recorded: {_e})", flush=True)
     if spread:       # the cook itself occupies one worker; its work items need ANOTHER one. With only this machine they would wait forever.
         import socket as _sk; me0 = _sk.gethostname().split(".")[0]
         if not [h for h in hosts.split(",") if h and h != me0]:

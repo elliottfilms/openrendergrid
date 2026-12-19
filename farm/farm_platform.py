@@ -132,6 +132,29 @@ def detached_popen(cmd, log_path, env=None, cwd=None):
     return subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, cwd=cwd, **kw)
 
 
+def _sd_env():
+    e = dict(os.environ); uid = os.getuid()
+    e.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}"); e.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    return e
+
+
+def run_service(unit, cmd, log_path=None):
+    """Run a long job as its own service so it survives the dashboard restarting or the browser closing (Linux: transient systemd user unit)."""
+    if service_backend() == "systemd-user":
+        subprocess.run(["systemd-run", "--user", "-q", f"--unit={unit}", "--collect", "-p", "Restart=on-failure", "-p", "RestartSec=20", *cmd], env=_sd_env(), check=True, capture_output=True)
+        return "systemd"
+    detached_popen(cmd, log_path or os.path.join(FARM_DIR, "logs", unit + ".log")); return "process"
+
+
+def service_active(unit):
+    if service_backend() != "systemd-user": return None
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], env=_sd_env()).returncode == 0
+
+
+def stop_service(unit):
+    if service_backend() == "systemd-user": subprocess.run(["systemctl", "--user", "stop", unit], env=_sd_env(), capture_output=True)
+
+
 def install_prefix():
     """Where per-user launchers go."""
     if IS_WIN:

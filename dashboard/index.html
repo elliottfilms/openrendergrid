@@ -123,6 +123,9 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
     <div class="legend" id="splitLegend"></div>
   </div>
 
+  <div class="row" style="justify-content:space-between;align-items:center"><h2>Project Storage &amp; Submission <small id="stSub">large projects without using your home folder</small></h2><button class="btn primary sm" onclick="stOpen()">Stage a project…</button></div>
+  <div class="card" id="stProjects" style="padding:14px 18px"><div class="sub">No staged projects yet. Connect your drive, press “Stage a project…”, and the farm will check, copy and verify it for you.</div></div>
+
   <div class="row" style="justify-content:space-between;align-items:center"><h2>Jobs</h2><button class="btn sm" onclick="clearCompleted(this)" title="Removes finished jobs from the list. Output files are not touched.">Clear completed jobs</button></div>
   <div id="jobs"></div>
 </main>
@@ -177,6 +180,13 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
     <label class="sub" style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="pkHidden" onchange="pkLoad(PK.path,false)"> Hidden files</label>
     <span class="sub mono" id="pkSel" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right"></span>
     <button class="btn" onclick="pkClose()">Cancel</button><button class="btn primary" id="pkOk" onclick="pkChoose()">Open</button></div>
+</div></div>
+<div class="scrim" id="scrimStage" onclick="if(event.target===this)stClose()"><div class="sheet wide" id="stageSheet">
+  <h3>Stage a project</h3><div class="sub">The farm checks the project, picks where it can live so every machine can read it, copies it once and verifies every file. Your original is never changed and nothing goes into your home folder.</div>
+  <div class="fld"><label>1 · Project folder or scene</label><div class="row" style="flex-wrap:nowrap"><input class="in" id="stSrc" placeholder="/run/media/you/MY_SSD/city or …/scene.hip"><button class="btn" onclick="stChoose()">Choose…</button><button class="btn primary" id="stGo" onclick="stAnalyse()">Check project</button></div>
+    <div class="row" id="stChips" style="gap:8px;margin-top:8px"></div></div>
+  <div class="sub" id="stStatus" style="margin:10px 0"></div>
+  <div id="stResult"></div><div class="err" id="stErr" style="color:var(--red);margin-top:8px"></div>
 </div></div>
 <div class="scrim" id="scrimJob" onclick="if(event.target===this)closeSheets()"><div class="sheet wide" id="jobSheet"></div></div>
 <div class="toast" id="toast"></div>
@@ -409,5 +419,72 @@ async function submitJob(){const e=$('#submitErr');e.textContent='';
     name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,renderLicense:$('#fLic').checked,suspended:$('#fSusp').checked,dir:r.dir,glob:r.glob,outDir:od,nameTpl:($('#fOutName').value||'').trim(),hasFrame:r.hasFrame,parm:r.parm,raw:r.raw,out:r.out});
   b.disabled=false;b.textContent='Submit';
   if(res.error){e.textContent=res.error;return}closeSheets();toast('Sent to the farm');}
+
+/* ---------- Project Storage & Submission ---------- */
+const GB=n=>n==null?'?':n>=1099511627776?(n/1099511627776).toFixed(2)+' TB':n>=1073741824?(n/1073741824).toFixed(1)+' GB':n>=1048576?(n/1048576).toFixed(0)+' MB':(n/1024).toFixed(0)+' KB';
+const stDur=s=>s==null?'—':s>3600?Math.floor(s/3600)+' h '+Math.round(s%3600/60)+' min':s>60?Math.round(s/60)+' min':s+' s';
+const ST_COL={transferring:'#0a84ff',verifying:'#0a84ff',staged:'#30d158',queued:'#0a84ff',rendering:'#0a84ff',completed:'#30d158',failed:'#ff453a','awaiting-confirmation':'#ff9f0a','awaiting-cleanup':'#ff9f0a',archived:'#8e8e93',deleting:'#ff9f0a',unreachable:'#ff453a'};
+let ST={aid:null,an:null,rec:null,loc:null,timer:null};
+async function stPoll(){try{const d=await api('/api/storage/projects');renderProjects(d)}catch(e){}
+  const busy=ST.last&&(ST.last.projects||[]).some(p=>['transferring','verifying','deleting'].includes(p.state));setTimeout(stPoll,busy?2500:10000)}
+function renderProjects(d){ST.last=d;const ps=(d.projects||[]).filter(p=>p.state!=='deleted'),el=$('#stProjects');
+  const tot=d.usage?.total_bytes||0;$('#stSub').textContent=ps.length?`${ps.length} project(s) · ${GB(tot)} on farm storage`:'large projects without using your home folder';
+  if(!ps.length){el.innerHTML='<div class="sub">No staged projects yet. Connect your drive, press “Stage a project…”, and the farm will check, copy and verify it for you.</div>';return}
+  el.innerHTML=ps.map(p=>{const pr=p.progress||{},pc=pr.bytes_total?Math.min(100,Math.round(100*pr.bytes_done/pr.bytes_total)):(p.state==='staged'?100:0),busy=['transferring','verifying'].includes(p.state),col=ST_COL[p.state]||'#8e8e93';
+    const acts=[];
+    if(busy&&p.service!==false)acts.push(`<button class="btn sm" onclick="stAct('${p.id}','cancel')">Cancel</button>`);
+    if(['awaiting-confirmation','failed'].includes(p.state)||(busy&&p.service===false))acts.push(`<button class="btn sm primary" onclick="stAct('${p.id}','resume')">Resume</button>`);
+    if(['staged','completed','archived','failed','awaiting-cleanup'].includes(p.state)&&p.progress)acts.push(`<button class="btn sm primary" onclick="stRender('${p.id}')">Render…</button><button class="btn sm" title="Re-read every file and compare with the original hashes" onclick="stAct('${p.id}','verify')">Verify</button>`);
+    if(['staged','completed','archived','failed','awaiting-confirmation','awaiting-cleanup'].includes(p.state))acts.push(`<button class="btn sm danger" onclick="stDelete('${p.id}')">Remove…</button>`);
+    return `<div style="padding:12px 0;border-bottom:1px solid var(--line)"><div class="row" style="justify-content:space-between;gap:10px;flex-wrap:wrap"><div><b>${esc(p.name||p.id)}</b> <span class="pill" style="color:${col}"><i style="background:${col}"></i>${esc(p.state)}</span>
+      <div class="sub mono" style="font-size:12px">${esc(p.root||'')}</div></div><div class="row" style="gap:6px">${acts.join('')}</div></div>
+      <div class="bar" style="margin:8px 0 4px"><div style="width:${pc}%;background:${col}"></div></div>
+      <div class="sub">${GB(pr.bytes_done)} of ${GB(pr.bytes_total||p.size_bytes)} · ${pr.files_done??0} of ${pr.files_total??'?'} files${busy&&pr.mib_per_s?` · ${pr.mib_per_s} MiB/s · about ${stDur(pr.eta_s)} left`:''}${p.destination?` · on ${esc(p.destination)}`:''}${pr.files_failed?` · <span style="color:var(--red)">${pr.files_failed} file(s) failed</span>`:''}</div>
+      ${p.pause_reason?`<div class="sub" style="color:var(--orange,#ff9f0a)">Paused: ${esc(p.pause_reason)} — it continues by itself when this is fixed.</div>`:''}
+      ${p.note&&!busy?`<div class="sub">${esc(p.note)}</div>`:''}
+      ${['staged','completed','archived'].includes(p.state)?`<label class="sub" style="display:inline-flex;gap:6px;align-items:center;margin-top:4px"><input type="checkbox" ${p.retain?'checked':''} onchange="stAct('${p.id}','retain',this.checked)"> Keep for future renders</label>`:''}</div>`}).join('')}
+async function stAct(id,action,value){const r=await api('/api/storage/project',{id,action,value});if(r.error)toast(r.error);else if(action!=='retain')toast({cancel:'Stopping the transfer…',resume:'Transfer resumed',verify:'Verifying every file…'}[action]||'Done');stPoll()}
+function stRender(id){const p=(ST.last.projects||[]).find(x=>x.id===id);if(!p)return;openSubmit();pick(p.root+'/'+p.hip);toast('Scene selected. Pick the render node and press Submit; only machines that can read this project will get tasks.')}
+async function stDelete(id){const pl=await api('/api/storage/delete-plan?id='+id+'&override=1');if(pl.error){toast(pl.error);return}
+  if(pl.blockers&&pl.blockers.some(b=>!/retain/.test(b))){alert('This project cannot be removed right now:\n\n• '+pl.blockers.join('\n• '));return}
+  if(!confirm(`Remove the staged copy?\n\nThis deletes ${pl.files} file(s), ${GB(pl.bytes)}, from:\n${pl.path}\n\nYour original files (${(pl.keeps||[]).join(', ')||'on your drive'}) are NOT touched. This cannot be undone.`))return;
+  const r=await api('/api/storage/project',{id,action:'delete',confirm:true,override:true});toast(r.error?r.error:'Removed');stPoll()}
+function stClose(){$('#scrimStage').classList.remove('show');clearTimeout(ST.timer)}
+async function stOpen(){$('#scrimStage').classList.add('show');$('#stErr').textContent='';$('#stResult').innerHTML='';$('#stStatus').textContent='';
+  const d=await api('/api/storage/locations');ST.loc=d;const ext=(d.locations||[]).filter(l=>l.kind==='external');
+  $('#stChips').innerHTML=ext.map(l=>`<button class="btn sm" onclick="$('#stSrc').value='${esc(l.root)}'">Drive: ${esc(l.root.split('/').pop())}</button>`).join('')+(d.locations.some(l=>l.kind==='transfer-local')?'<button class="btn sm" onclick="$(\'#stSrc\').value=\'/transfer\'">This PC’s transfer drive</button>':'')+(ext.length?'':'<span class="sub">No external drive detected. Plug it in; it appears here.</span>')}
+function stChoose(){openPicker({mode:'dir',cb:p=>{$('#stSrc').value=p}})}
+async function stAnalyse(hip){const src=$('#stSrc').value.trim();$('#stErr').textContent='';if(!src){$('#stErr').textContent='Choose the project folder or scene first.';return}
+  $('#stResult').innerHTML='';$('#stGo').disabled=true;$('#stStatus').textContent='Scanning the project…';
+  const r=await api('/api/storage/analyze',{source:src,hip:hip||null});if(r.error){$('#stErr').textContent=r.error;$('#stStatus').textContent='';$('#stGo').disabled=false;return}
+  ST.aid=r.id;const tick=async()=>{const s=await api('/api/storage/analysis?id='+r.id);
+    if(s.state==='scanning'||s.state==='inspecting'){$('#stStatus').textContent=s.state==='scanning'?'Scanning the project…':'Houdini is reading the scene to find every file it needs. This can take a minute for a big scene.';ST.timer=setTimeout(tick,1500);return}
+    $('#stGo').disabled=false;$('#stStatus').textContent='';
+    if(s.state==='error'||s.state==='unknown'){$('#stErr').textContent=s.error||'Could not inspect the project.';return}
+    if(s.state==='choose-hip'){$('#stResult').innerHTML='<div class="fld"><label>Which scene?</label>'+s.hips.map(h=>`<button class="btn sm" style="margin:3px" onclick="stAnalyse('${esc(h)}')">${esc(h)}</button>`).join('')+'</div>';return}
+    ST.an=s.analysis;stShowAnalysis()};tick()}
+function stShowAnalysis(){const a=ST.an,s=a.summary;
+  $('#stResult').innerHTML=`<table><tr><th>Whole project folder</th><td>${GB(s.whole_project_bytes)} in ${s.whole_project_files} files</td></tr>
+    <tr><th>Files the scene actually uses (inside the folder)</th><td>${GB(s.referenced_inside_bytes)} in ${s.referenced_inside_files} files</td></tr>
+    <tr><th>Used from outside the folder</th><td>${GB(s.outside_bytes)} in ${s.outside_files} files</td></tr>
+    <tr><th>Missing / cannot be worked out</th><td style="color:${s.missing||s.unresolved?'var(--red)':'inherit'}">${s.missing} missing, ${s.unresolved} unresolved</td></tr>
+    <tr><th>Currently on</th><td>${esc(a.source.kind==='external'?'your external drive':a.source.kind)} (${esc(a.source.path)})</td></tr></table>
+    ${a.needs_decision.length?`<div class="fld"><label>Needs your attention — nothing is silently left out</label><table>${a.needs_decision.slice(0,25).map(n=>`<tr><td class="mono" style="font-size:12px">${esc(n.resolved||n.raw)}</td><td>${esc(n.kind)}</td><td>${esc(n.why)}${n.bytes?' · '+GB(n.bytes):''}</td></tr>`).join('')}</table>
+      <div class="sub">“Outside” files must be at the same path on every machine. Put them in the project folder, or accept that renders needing them may fail. Missing files will render as missing.</div></div>`:''}
+    <div class="fld"><label>2 · What to copy</label><label class="sub" style="display:block"><input type="radio" name="stMode" value="whole" checked> Whole project folder (${GB(s.whole_project_bytes+s.outside_bytes)}) — safest, keeps everything</label>
+    <label class="sub" style="display:block"><input type="radio" name="stMode" value="referenced"> Only the files this scene uses (${GB(s.referenced_inside_bytes+s.outside_bytes)}) — smaller</label></div>
+    <button class="btn primary" id="stRec" onclick="stRecommend()">Check storage options</button><div id="stRecOut"></div>`}
+async function stRecommend(){const mode=document.querySelector('input[name=stMode]:checked').value;$('#stRec').disabled=true;$('#stRecOut').innerHTML='<div class="sub" style="margin-top:8px">Testing every place and every machine…</div>';
+  const r=await api('/api/storage/recommend',{id:ST.aid,mode});$('#stRec').disabled=false;if(r.error){$('#stRecOut').innerHTML=`<div class="err" style="color:var(--red)">${esc(r.error)}</div>`;return}ST.rec=r;
+  const rej=Object.fromEntries((r.plan.rejected||[]).map(x=>[x.id,x.why]));
+  $('#stRecOut').innerHTML=`<div class="fld" style="margin-top:12px"><label>3 · Where to keep it</label><div class="sub" style="margin-bottom:6px">${esc((r.plan.reasons||[]).join(' · '))}</div>
+    <table>${r.candidates.map(c=>{const bad=rej[c.id],ok=!bad;const reach=c.worker_ok?Object.values(c.worker_ok).filter(Boolean).length+' of '+r.workers.length+' machines':'';
+      return `<tr style="${ok?'':'opacity:.55'}"><td><input type="radio" name="stLoc" value="${esc(c.id)}" ${r.plan.chosen===c.id?'checked':''} ${ok?'':'disabled'}></td><td>${esc(c.id)}${r.plan.chosen===c.id?' <b>(recommended)</b>':''}</td>
+      <td>${ok?`${GB(c.probe.free_bytes)} free · ${c.probe.write_mibs} MiB/s · ${reach}`:esc(bad)}</td></tr>`}).join('')}</table></div>
+    ${r.plan.chosen?`<button class="btn primary" id="stDo" onclick="stStage()">Copy and verify (${GB(r.need_bytes)})</button><div class="sub" style="margin-top:6px">At about 100 MB/s that takes roughly ${stDur(Math.round(r.need_bytes/1e8))}. You can close this window; the copy continues on its own and survives restarts and logging out.</div>`:'<div class="err" style="color:var(--red)">No place passed every check. See the reasons above.</div>'}`}
+async function stStage(){const loc=document.querySelector('input[name=stLoc]:checked')?.value;if(!loc)return;$('#stDo').disabled=true;
+  const r=await api('/api/storage/stage',{id:ST.aid,location:loc,mode:ST.rec.mode});if(r.error){$('#stErr').textContent=r.error;$('#stDo').disabled=false;return}
+  stClose();toast('Staging started');stPoll()}
+stPoll();
 poll();
 </script></body></html>

@@ -38,6 +38,54 @@ def fmt_status(s):
     return "\n".join(lines)
 
 
+def _gb(n): return "?" if n is None else f"{n / 2**30:.1f} GiB"
+
+
+def storage_cmd(a, out, fail):
+    import time
+    if a.action in ("list", "usage"):
+        r = call("GET", "/api/storage/projects")
+        if "error" in r: return fail(r["error"])
+        rows = [("ID", "NAME", "STATE", "SIZE", "DONE", "WHERE")] + [(p["id"], (p.get("name") or "")[:22], p["state"], _gb(p.get("size_bytes")),
+                 f"{(p.get('progress') or {}).get('files_done', 0)}/{(p.get('progress') or {}).get('files_total', '?')}", p.get("destination") or "") for p in r["projects"] if p["state"] != "deleted"]
+        w = [max(len(str(x[i])) for x in rows) for i in range(6)]
+        out("\n".join("  ".join(str(c).ljust(w[i]) for i, c in enumerate(x)) for x in rows)); out(f"farm storage in use: {_gb(r['usage']['total_bytes'])}"); return 0
+    if not a.arg: return fail("give a path (analyze) or an id")
+    if a.action == "analyze":
+        r = call("POST", "/api/storage/analyze", {"source": os.path.abspath(a.arg)})
+        if "error" in r: return fail(r["error"])
+        for _ in range(900):
+            s = call("GET", "/api/storage/analysis?id=" + r["id"])
+            if s["state"] in ("done", "error", "choose-hip", "unknown"): break
+            time.sleep(2)
+        if s["state"] == "choose-hip": out("several scenes found; pass one path: " + ", ".join(s["hips"])); return 1
+        if s["state"] != "done": return fail(s.get("error", s["state"]))
+        m = s["analysis"]["summary"]
+        out(f"analysis id: {r['id']}\nwhole project: {_gb(m['whole_project_bytes'])} in {m['whole_project_files']} files\nused by the scene (inside): {_gb(m['referenced_inside_bytes'])}\n"
+            f"outside the folder: {_gb(m['outside_bytes'])}   missing: {m['missing']}   unresolved: {m['unresolved']}")
+        for n in s["analysis"]["needs_decision"][:15]: out(f"  [{n['kind']}] {n['resolved'] or n['raw']} - {n['why']}")
+        return 0
+    if a.action == "recommend":
+        r = call("POST", "/api/storage/recommend", {"id": a.arg, "mode": a.mode})
+        if "error" in r: return fail(r["error"])
+        out("recommended: " + str(r["plan"]["chosen"])); [out("  " + x) for x in r["plan"]["reasons"]]; [out(f"  not {x['id']}: {x['why']}") for x in r["plan"]["rejected"]]; return 0
+    if a.action == "stage":
+        loc = a.to
+        if not loc:
+            rec = call("POST", "/api/storage/recommend", {"id": a.arg, "mode": a.mode}); loc = (rec.get("plan") or {}).get("chosen")
+            if not loc: return fail("no suitable location: " + "; ".join((rec.get("plan") or {}).get("reasons", [rec.get("error", "")])))
+            out("staging on " + loc + " (" + "; ".join(rec["plan"]["reasons"][:1]) + ")")
+        r = call("POST", "/api/storage/stage", {"id": a.arg, "location": loc, "mode": a.mode}); return fail(r["error"]) if "error" in r else (out("staging started: " + r["id"]) or 0)
+    if a.action == "remove":
+        pl = call("GET", f"/api/storage/delete-plan?id={a.arg}&override=1")
+        if "error" in pl: return fail(pl["error"])
+        out(f"would delete {pl['files']} file(s), {_gb(pl['bytes'])} in {pl['path']}"); real = [b for b in pl["blockers"] if "retain" not in b]
+        if real: return fail("cannot remove now: " + "; ".join(real))
+        if not a.yes and input("Delete these staged files? Your originals are not touched. [y/N] ").strip().lower() != "y": out("not deleted"); return 1
+        r = call("POST", "/api/storage/project", {"id": a.arg, "action": "delete", "confirm": True, "override": True}); return fail(r["error"]) if "error" in r else (out("removed") or 0)
+    r = call("POST", "/api/storage/project", {"id": a.arg, "action": a.action}); return fail(r["error"]) if "error" in r else (out(a.action + ": ok") or 0)
+
+
 def main(argv=None, out=print):
     ap = argparse.ArgumentParser(prog="farm", description="Render farm command line")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -49,10 +97,15 @@ def main(argv=None, out=print):
     p = sub.add_parser("cancel", help="delete jobs (asks unless --yes)"); p.add_argument("jobs", nargs="+"); p.add_argument("--yes", action="store_true")
     p = sub.add_parser("dag", help="staged pipelines: dag submit file.json | dag status [name]"); p.add_argument("action", choices=["submit", "status"]); p.add_argument("arg", nargs="?")
     p = sub.add_parser("logs", help="tail a job's log"); p.add_argument("job"); p.add_argument("-n", type=int, default=100); p.add_argument("--errors", action="store_true")
+    p = sub.add_parser("storage", help="large projects: storage list | analyze SRC | recommend ID | stage ID [--to LOC] [--mode whole|referenced] | cancel|resume|verify|archive PID | remove PID [--yes]")
+    p.add_argument("action", choices=["list", "usage", "analyze", "recommend", "stage", "cancel", "resume", "verify", "archive", "remove"]); p.add_argument("arg", nargs="?")
+    p.add_argument("--to"); p.add_argument("--mode", default="whole", choices=["whole", "referenced"]); p.add_argument("--yes", action="store_true")
     a = ap.parse_args(argv)
 
     def fail(msg):
         out("error: " + msg); return 1
+
+    if a.cmd == "storage": return storage_cmd(a, out, fail)
 
     if a.cmd == "status":
         s = call("GET", "/api/state"); return fail(s["error"]) if "error" in s else (out(fmt_status(s)) or 0)

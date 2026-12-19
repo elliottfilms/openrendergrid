@@ -332,7 +332,7 @@ def kick():
 def poll_loop():
     while True:
         try:
-            poll_once(); auto_beacons(); auto_join()
+            poll_once(); auto_beacons(); auto_join(); storage_tick()
             if NOTIFY: NOTIFY.check(STATE.get("jobs", []))
         except Exception as e:  # noqa
             STATE["error"] = str(e)
@@ -418,8 +418,8 @@ def preflight(usd):
 
 
 def usd_info(usd):
-    if not under_home(usd) or not os.path.isfile(usd) or not usd.lower().endswith(USD_EXT):
-        return {"error": "Choose a .usd/.usda/.usdc file inside your home folder."}
+    if not allowed_path(usd) or not os.path.isfile(usd) or not usd.lower().endswith(USD_EXT):
+        return {"error": "Choose a .usd/.usda/.usdc file in your home folder, on a connected drive or on a transfer drive."}
     d = preflight(usd)
     if d.get("fatal"): return {"error": d["fatal"]}
     name = ""
@@ -437,8 +437,10 @@ def submit_usd(p):
     pri, nice = int(p.get("priority", 50)), int(p.get("nice", 0))
     hfs = p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
     if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
-    if not (under_home(usd) and os.path.isfile(usd)): return {"error": "USD must be a file inside your home folder."}
-    if not (under_home(out) and "$F" in out): return {"error": "Output must be inside your home folder and contain $F4 (e.g. render/shot.$F4.exr)."}
+    if not (allowed_path(usd) and os.path.isfile(usd)): return {"error": "USD must be a file in your home folder, on a connected drive or on a transfer drive."}
+    ge = storage_gate(usd)
+    if ge: return ge
+    if not (allowed_path(out) and "$F" in out): return {"error": "Output must be in your home folder, on a connected drive or on a transfer drive and contain $F4 (e.g. render/shot.$F4.exr)."}
     pf = None if p.get("skipPreflight") else preflight(usd)
     if pf is not None:
         if pf.get("fatal"): return {"error": "Pre-flight: " + pf["fatal"]}
@@ -464,12 +466,12 @@ def submit_usd(p):
     if engine == "xpu":
         gpu = [w["name"] for w in STATE.get("workers", []) if w.get("live") and str(w.get("gpu")) not in ("", "0")]
         have = sorted(set(have) & set(gpu)) if have else gpu
-    if have and live and set(live) - set(have): args += ["-prop", "Whitelist=" + ",".join(have)]
+    args += _wl(have, live)
     if p.get("suspended"): args += ["-initialstatus", "Suspended"]
     res = dl(*args)
     m = re.search(r"JobID=(\w+)", res)
     if not m: return {"error": res[-400:]}
-    jid = m.group(1)
+    jid = m.group(1); storage_attach(jid)
     meta = load_meta(); d, g = os.path.split(out)
     meta[jid] = {"scene": usd, "rop": "husk:" + engine, "f1": f1, "f2": f2, "step": step, "dir": d, "glob": re.sub(r"\$F\d?", "*", g), "pkey": pkey, "ts": time.time()}
     save_meta(meta)
@@ -482,7 +484,9 @@ def submit(p):
     sc, rop = p["scene"], p["rop"]
     f1, f2, step, chunk = int(p["f1"]), int(p["f2"]), int(p.get("step", 1)), int(p.get("chunk", 1))
     pri, nice, hfs = int(p.get("priority", 50)), int(p.get("nice", 0)), p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
-    if not os.path.isfile(sc) or not under_home(sc): return {"error": "Scene must be a file inside your home folder."}
+    if not os.path.isfile(sc) or not allowed_path(sc): return {"error": "Scene must be a file in your home folder, on a connected drive or on a transfer drive."}
+    ge = storage_gate(sc)
+    if ge: return ge
     if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
     if not rop.startswith("/"): return {"error": "Render node must look like /out/karma1"}
     name = p.get("name") or os.path.splitext(os.path.basename(sc))[0]
@@ -490,8 +494,10 @@ def submit(p):
              "cd", shlex.quote(f"/opt/{hfs}"), "&&", "source ./houdini_setup_bash >/dev/null 2>&1", "&&"]
     if nice: parts += ["nice", "-n", str(nice)]
     od = (p.get("outDir") or "").strip()
+    if not od and getattr(_SG, "ctx", None) and p.get("parm") and p.get("raw"):      # staged project: write renders OUTSIDE the staged data, in the farm's out folder
+        od = os.path.join(_SG.ctx["out_base"], time.strftime("%Y%m%d-%H%M%S"))
     if od:
-        if not (od.startswith("/") and under_home(od)): return {"error": "Output folder must be inside your home folder."}
+        if not (od.startswith("/") and allowed_path(od)): return {"error": "Output folder must be in your home folder, on a connected drive or on a transfer drive."}
         if not p.get("parm") or not p.get("raw"):
             return {"error": "This render node has no output setting the farm can redirect. Clear the output folder box to use the scene's own."}
         od = os.path.realpath(od); os.makedirs(od, exist_ok=True)
@@ -516,13 +522,12 @@ def submit(p):
             "-frames", f"{f1}-{f2}" + (f"x{step}" if step > 1 else ""), "-chunksize", str(chunk), "-priority", str(pri), "-name", name]
     have = sorted(hfs_hosts().get(hfs, []))
     live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
-    if have and live and set(live) - set(have):   # some machines lack this Houdini: only send tasks to those that have it
-        args += ["-prop", "Whitelist=" + ",".join(have)]
+    args += _wl(have, live)                      # machines that lack this Houdini (or cannot read a staged project) get no tasks
     if p.get("suspended"): args += ["-initialstatus", "Suspended"]
     out = dl(*args)
     m = re.search(r"JobID=(\w+)", out)
     if not m: return {"error": out[-400:]}
-    jid = m.group(1)
+    jid = m.group(1); storage_attach(jid)
     meta = load_meta(); meta[jid] = {"scene": sc, "rop": rop, "f1": f1, "f2": f2, "step": step, "dir": p.get("dir"), "glob": p.get("glob"), "ts": time.time()}
     save_meta(meta)
     return {"id": jid}
@@ -538,13 +543,13 @@ def _hfs_prefix(hfs, nice=0):
 def _whitelist(hfs):
     have = sorted(hfs_hosts().get(hfs, []))
     live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
-    return ["-prop", "Whitelist=" + ",".join(have)] if have and live and set(live) - set(have) else []
+    return _wl(have, live)
 
 
 def _spread_hosts(hfs):
     """' --hosts a,b,c' = live machines that have this Houdini version (a PDG job fails on a machine without it)."""
     have = set(hfs_hosts().get(hfs, [])); live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
-    ok = sorted(h for h in live if h in have)
+    ok = sorted(h for h in live if h in have and (not getattr(_SG, "ctx", None) or h in _SG.ctx["workers"]))
     return " --hosts " + ",".join(ok) if ok else ""
 
 
@@ -552,7 +557,7 @@ TOPS_CACHE = {}
 
 
 def tops_info(hip):
-    if not (under_home(hip) and os.path.isfile(hip)): return {"error": "Choose a .hip file inside your home folder."}
+    if not (allowed_path(hip) and os.path.isfile(hip)): return {"error": "Choose a .hip file in your home folder, on a connected drive or on a transfer drive."}
     st = os.stat(hip); key = (os.path.realpath(hip), st.st_mtime, st.st_size)      # same unchanged scene -> instant answer
     if key in TOPS_CACHE: return TOPS_CACHE[key]
     r = _tops_info(hip)
@@ -574,7 +579,9 @@ def _tops_info(hip):
 def submit_tops(p):
     """One farm task cooks a whole TOP network on one machine (PDG schedules its work items across that machine's cores)."""
     hip, node = p["scene"], p["node"]
-    if not (under_home(hip) and os.path.isfile(hip)): return {"error": "Scene must be a file inside your home folder."}
+    if not (allowed_path(hip) and os.path.isfile(hip)): return {"error": "Scene must be a file in your home folder, on a connected drive or on a transfer drive."}
+    ge = storage_gate(hip)
+    if ge: return ge
     if not re.fullmatch(r"/[\w/]+", node): return {"error": "TOP node must look like /obj/topnet1/ropfetch1"}
     hfs = p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
     if not re.fullmatch(r"hfs[\d.]+", hfs): return {"error": "bad houdini version"}
@@ -586,6 +593,7 @@ def submit_tops(p):
     out = dl(*args); m = re.search(r"JobID=(\w+)", out)
     if not m: return {"error": out[-400:]}
     meta = load_meta(); meta[m.group(1)] = {"scene": hip, "rop": "tops:" + node, "f1": 1, "f2": 1, "step": 1, "ts": time.time()}; save_meta(meta)
+    storage_attach(m.group(1))
     return {"id": m.group(1)}
 
 
@@ -609,7 +617,7 @@ def submit_dag(p):
     except farm_dag.DagError as e: return {"error": str(e)}
     for t in dag.tasks.values():
         for f in t.outputs + t.inputs:
-            if not under_home(f) or ".." in f: return {"error": f"{t.id}: files must be inside your home folder ({f})"}
+            if not allowed_path(f) or ".." in f: return {"error": f"{t.id}: files must be in your home folder, on a connected drive or on a transfer drive ({f})"}
     os.makedirs(f"{FARM}/dags", exist_ok=True)
     dag.reuse_completed()
 
@@ -684,6 +692,51 @@ def joblog(jid, index=-1, tail=300, errors=False):
 
 
 # ------------------------------------------------------------------ outputs / files
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import farm_storage as STG, farm_projects as PRJ, farm_jobstore as JST
+_SG = threading.local()        # per-request: the staged project a scene belongs to and the workers allowed to render it
+
+
+def allowed_path(path):
+    """Home (as before) PLUS the places a large project can live: your connected drives and the transfer drives. Links are resolved first."""
+    return under_home(path) or STG.allowed_location(path, "read")
+
+
+def live_names():
+    return [w["name"] for w in STATE.get("workers", []) if w.get("live")]
+
+
+def storage_gate(scene):
+    """A scene inside the farm's staged storage may only be rendered by workers that can really read it right now; the job is tied to the project."""
+    _SG.ctx = None
+    m = re.match(r"^(.*?)/\.orgrid/" + re.escape(STG.user()) + r"/projects/([^/]+)/", os.path.realpath(scene) + "/")
+    if not m: return None
+    pid = m.group(2)
+    try: sg = PRJ.prepare_submit(pid, live_names() or [ME])
+    except JST.StoreError as e: return {"error": str(e)}
+    if "error" in sg: return sg
+    _SG.ctx = {"workers": sg["workers"], "pid": pid, "excluded": sg["excluded"], "out_base": sg["out_base"]}
+    return None
+
+
+def storage_attach(jid):
+    c = getattr(_SG, "ctx", None)
+    if not c: return
+    try:
+        st = PRJ.store(); st.attach_job(c["pid"], jid)
+        if st.get(c["pid"])["state"] in ("staged", "completed", "failed", "archived"): st.transition(c["pid"], "queued", f"job {jid[:8]} submitted")
+    except Exception: pass
+    _SG.ctx = None
+
+
+def _wl(have, live):
+    """Whitelist args: machines that have this Houdini AND (for staged projects) can read the project."""
+    c = getattr(_SG, "ctx", None)
+    if not c: return ["-prop", "Whitelist=" + ",".join(have)] if have and live and set(live) - set(have) else []
+    allowed = (set(have) & set(live) if have else set(live)) & set(c["workers"])
+    return ["-prop", "Whitelist=" + ",".join(sorted(allowed))] if allowed else []
+
+
 def under_home(path):
     """True only if the canonical path (symlinks resolved, '..' collapsed) is inside the home folder.
     A link in your home pointing at /etc or another user's folder is therefore rejected."""
@@ -705,7 +758,7 @@ def outputs(jid):
 
 
 def thumb(path):
-    if not under_home(path) or not os.path.isfile(path): return None
+    if not allowed_path(path) or not os.path.isfile(path): return None
     key = hashlib.md5((path + str(os.path.getmtime(path))).encode()).hexdigest()
     os.makedirs(f"{FARM}/thumbs", exist_ok=True); out = f"{FARM}/thumbs/{key}.jpg"
     if not os.path.exists(out):
@@ -717,7 +770,7 @@ def thumb(path):
 
 def browse(path, exts="", hidden=False):
     path = os.path.realpath(path or HOME)
-    if not under_home(path) or not os.path.isdir(path): path = HOME
+    if not allowed_path(path) or not os.path.isdir(path): path = HOME
     want = tuple(x if x.startswith(".") else "." + x for x in exts.lower().split(",") if x)
     items = []
     try:
@@ -734,13 +787,15 @@ def browse(path, exts="", hidden=False):
     places = [{"name": "Home", "path": HOME}] + [{"name": n, "path": f"{HOME}/{n}"} for n in ("Desktop", "Documents", "Downloads", "Pictures") if os.path.isdir(f"{HOME}/{n}")]
     for n in sorted(os.listdir(HOME)):
         if n.lower() in ("render", "renders", "output", "outputs") and os.path.isdir(f"{HOME}/{n}"): places.append({"name": n, "path": f"{HOME}/{n}"})
+    for e in STG.external_mounts(): places.append({"name": "Drive: " + os.path.basename(e["root"]), "path": e["root"]})
+    if os.path.ismount("/transfer"): places.append({"name": "Transfer drive (this PC)", "path": "/transfer"})
     return {"path": path, "parent": os.path.dirname(path) if path != HOME else None, "items": items, "places": places}
 
 
 def mkdir(path, name):
     if not re.fullmatch(r"[\w .()+-]{1,100}", name or "") or name in (".", ".."): return {"error": "Folder names can use letters, numbers, space . _ - ( ) +"}
     base = os.path.realpath(path or HOME)
-    if not under_home(base): return {"error": "Only inside your home folder."}
+    if not allowed_path(base): return {"error": "Only in your home folder, on a connected drive or on a transfer drive."}
     new = os.path.join(base, name)
     try: os.makedirs(new, exist_ok=False)
     except FileExistsError: return {"error": "That folder already exists."}
@@ -751,7 +806,7 @@ def mkdir(path, name):
 def existing(d, name_tpl):
     """How many files in d already match the output name pattern (they would be overwritten)."""
     import fnmatch
-    if not d or not under_home(d) or not os.path.isdir(d): return {"count": 0, "files": []}
+    if not d or not allowed_path(d) or not os.path.isdir(d): return {"count": 0, "files": []}
     tpl = os.path.basename(name_tpl or "")
     if not re.search(r"\$F\d?|\$FF", tpl): return {"count": 0, "files": []}
     g = re.sub(r"\$F\d?|\$FF", "*", tpl)
@@ -791,6 +846,56 @@ def run_update(action):
         if r.returncode == 0 and str(st.get("msg", "")).startswith("updated"):
             time.sleep(2); os._exit(0)          # the service manager starts the new code a few seconds later
     threading.Thread(target=go, daemon=True).start(); return {"started": True}
+
+
+# ------------------------------------------------------------------ Project Storage & Submission
+def storage_get(what, q):
+    st = PRJ.store()
+    try:
+        if what == "locations":
+            return {"locations": STG.discover(include_hosts=False) + [l for l in STG.discover() if l["kind"] == "transfer-nfs"], "quota": STG.home_quota(), "user": STG.user(), "me": ME}
+        if what == "analysis": return PRJ.analysis_status(q.get("id", ""))
+        if what == "projects": return {"projects": [PRJ.progress(r["id"], st) if r["state"] != "unreachable" else r for r in st.list()], "usage": st.usage()}
+        if what == "delete-plan": return st.delete_plan(q.get("id", ""), q.get("override") == "1")
+    except (JST.StoreError, KeyError, OSError) as e:
+        return {"error": str(e)}
+    return {"error": "not found"}
+
+
+def storage_post(what, p):
+    st = PRJ.store()
+    try:
+        if what == "analyze": return PRJ.start_analysis(p.get("source", ""), p.get("hip"), p.get("hfs"))
+        if what == "recommend": return PRJ.recommend(p["id"], live_names() or [ME], p.get("mode", "whole"))
+        if what == "stage": return PRJ.begin_stage(p["id"], p["location"], p.get("mode", "whole"), live_names() or [ME], st)
+        if what == "project":
+            pid, act = p.get("id", ""), p.get("action")
+            if act == "cancel": return PRJ.cancel(pid, st)
+            if act == "resume": return PRJ.resume(pid, st)
+            if act == "retain": rec = st.get(pid); rec["retain"] = bool(p.get("value")); st.save(rec); return {"ok": True}
+            if act == "archive": st.transition(pid, "archived", "kept for later"); return {"ok": True}
+            if act == "unarchive": st.transition(pid, "staged", "back in use"); return {"ok": True}
+            if act == "verify": st.transition(pid, "verifying", "verification requested"); PRJ.start_service(st.get(pid)); return {"ok": True}
+            if act == "delete": return st.delete(pid, confirm=bool(p.get("confirm")), override_retain=bool(p.get("override")))
+    except (JST.StoreError, KeyError, OSError, ValueError, RuntimeError) as e:
+        return {"error": str(e)}
+    return {"error": "bad request"}
+
+
+_tick = {"sync": 0, "dog": 0}
+
+
+def storage_tick():
+    """Every few seconds from the poll loop: mirror job states onto projects; restart transfers whose service died (database machine only)."""
+    now = time.time()
+    if now - _tick["sync"] > 30:
+        _tick["sync"] = now
+        try: PRJ.sync_jobs(STATE.get("jobs", []))
+        except Exception: pass
+    if now - _tick["dog"] > 60 and ME == DBHOST:
+        _tick["dog"] = now
+        try: PRJ.watchdog()
+        except Exception: pass
 
 
 def bg_run(cmd):
@@ -886,6 +991,7 @@ class H(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             return self.send(200, open(f"{FARM}/ui/index.html", "rb").read(), "text/html; charset=utf-8")
         if u.path == "/api/state": return self.send(200, STATE)
+        if u.path.startswith("/api/storage/"): return self.send(200, storage_get(u.path[len("/api/storage/"):], q))
         if u.path == "/api/update/status": return self.send(200, app_info())
         if u.path == "/api/browse": return self.send(200, browse(q.get("path"), q.get("exts", ""), q.get("hidden") == "1"))
         if u.path == "/api/existing": return self.send(200, existing(q.get("dir", ""), q.get("name", "")))
@@ -905,7 +1011,8 @@ class H(BaseHTTPRequestHandler):
         try:
             if path == "/api/mkdir": return self.send(200, mkdir(p.get("path", ""), p.get("name", "")))
             if path == "/api/usd-info": return self.send(200, usd_info(p.get("scene", "")))
-            if path == "/api/detect": return self.send(200, detect(p["scene"], p.get("f1", 1)) if under_home(p.get("scene", "/")) else {"error": "scene must be in home"})
+            if path == "/api/detect": return self.send(200, detect(p["scene"], p.get("f1", 1)) if allowed_path(p.get("scene", "/")) else {"error": "scene must be in home"})
+            if path.startswith("/api/storage/"): return self.send(200, storage_post(path[len("/api/storage/"):], p))
             if path == "/api/submit": return self.send(200, submit(p))
             if path == "/api/update": return self.send(200, run_update(p.get("action")))
             if path == "/api/job":
@@ -947,7 +1054,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/beacon": return self.send(200, beacon(p.get("host", ""), p.get("mode", "")))
             if path == "/api/open":
                 d = p.get("path", "")
-                if under_home(d) and os.path.exists(d):
+                if allowed_path(d) and os.path.exists(d):
                     subprocess.Popen(["xdg-open", d], env={**os.environ, "DISPLAY": ":1", "XAUTHORITY": f"/run/user/{os.getuid()}/gdm/Xauthority"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     return self.send(200, {"ok": True})
                 return self.send(404, {"error": "path not found"})

@@ -1,0 +1,63 @@
+# Project Storage & Submission (large projects)
+
+Render projects far bigger than your home-folder quota without copying them into your home folder.
+
+## What it does
+1. You connect your drive (or pick a folder on a transfer drive) and press **Stage a project…** in the dashboard (or `farm storage analyze <folder>`).
+2. **Check:** the farm opens the scene in Houdini (headless) and lists every file it uses: inside the project, outside it, missing, unresolvable, system files, outputs. Nothing is silently left out; the scene is never modified.
+3. **Choose storage:** the farm tests every candidate place (write, fsync, read back, hash, speed, free space) and asks every worker over ssh whether *its own Deadline worker* can read it. It recommends one place and says why; you can override.
+4. **Copy once, verify every file:** one staged copy on one machine's transfer drive, reachable from every machine at the **same path** (`/net/<machine>/transfer/.orgrid/<you>/projects/<id>/…`), so no path inside any Houdini file has to be rewritten.
+5. **Render:** pick the staged scene in *New Render* as usual. Only machines that can really read the project get tasks; output goes to the farm's own `out` folder, not into the staged data.
+6. **Clean up** only when you say so (Remove…), or keep it for future renders.
+
+Home-folder sync is unchanged and independent: logging in somewhere else never moves project data.
+
+## Where data lives
+| Place | Used for | Notes |
+|---|---|---|
+| External drive (`/run/media/<you>/…`) | **source only** | workers cannot read a USB drive |
+| Transfer drive (`/transfer`, per machine) | staging | 1 TB class, shared by all students on that PC; exported to the lab network by IT |
+| `/net/<machine>/transfer` | the same drive seen from any machine (university automounter, NFS v4.2) | identical path on every machine |
+| Home | small projects only (default ≤ 25 % of the quota left) | 100 GB quota |
+| `~/.farm/storage/` | small index + analyses | rebuilt from the records next to the data if lost |
+
+The farm writes and deletes **only** inside `<drive>/.orgrid/<you>/`, and only paths listed in its own records.
+
+## Transfers
+- Streams in 4 MiB blocks (RAM stays small whatever the file size; measured ~60 MiB RSS while copying an 8 GiB file).
+- Files ≥ 1 GiB are copied in 64 MiB chunks, each read back and hash-verified, each logged with an fsync'd journal line: a crash resumes at the first unverified chunk (the last two are re-checked on disk).
+- Every file is read back and compared (SHA-256) before it counts as transferred; large files are verified per chunk, with a per-file digest of the chunk hashes.
+- Unchanged files are skipped by **content**, not date. `--rehash` (CLI engine option) also re-reads the source to catch edits that kept the same date and size.
+- Identical files inside a project are sent once and the duplicates are copied on the destination machine (ssh `cp`), so no second transfer over the network.
+- State lives in a manifest (atomic replace). The copy runs as its own service, so it survives closing the browser, restarting the dashboard and logging out of the dashboard machine; a watchdog restarts it after a reboot.
+- If the source disappears (drive unplugged) the transfer pauses and continues by itself when it returns. If space runs out it pauses and says how much is missing.
+- Speed is limited by the machine's ~1 Gbit/s network link; one 300 GB copy is ~50 minutes at best. All workers reading from one machine share that link.
+
+## Project states
+`preparing → inspecting → awaiting-confirmation → transferring → verifying → staged → queued → rendering → completed | failed → awaiting-cleanup → archived → deleting → deleted`. Each change is written before the work starts, so a restart continues from the right place. Cancelling a transfer returns the project to *awaiting-confirmation* (resume or remove it).
+
+## Cleanup rules (enforced in code and tested)
+Never deleted: anything while a render is queued/rendering, or while a worker holds a lease on it; anything marked *Keep for future renders* unless you confirm; anything because a job failed or because you logged out; your originals; anything outside `<drive>/.orgrid/<you>/projects/<id>/`; anything if the folder is a symbolic link, the record was tampered with, the managed-folder marker is missing, or the source lies inside it. The Remove… button shows exactly what will go (files, size, path) before it does anything.
+
+## Configuration (`~/.farm/storage.json`, all optional)
+`home_max_fraction` (0.25), `margin` (0.10 extra space required), `output_headroom_fraction` (0.05), `probe_mib` (16), `min_free_gib` (2).
+
+## Command line
+`farm storage list | analyze <folder> | recommend <analysis-id> | stage <analysis-id> [--to transfer:<machine>] [--mode whole|referenced] | cancel|resume|verify|archive <project> | remove <project> [--yes]`
+
+## If something goes wrong
+| Message | Meaning / fix |
+|---|---|
+| "not visible to the worker on this machine (… started before the storage update)" | that machine's worker predates this feature: `farm-svc restart worker` there |
+| "failed the access test: folder not found or not mounted" | that machine is off or its drive is unmounted |
+| "Paused: source missing" | the drive was unplugged; plug it back, nothing is lost |
+| "Paused: out of space" | free space on the staging drive or choose another place |
+| "N file(s) failed verification" | re-read mismatch; the farm re-sends those files once, then reports them by name |
+| Project shows *unreachable* | the machine holding it is off; it returns when that machine does |
+| A file you did not expect is missing from the staged folder | other students can modify `/transfer`; press **Verify** to re-check and repair from the source |
+
+## Limits and honest caveats
+- `/transfer` has **no per-user permissions**: any student can read, change or delete files there. Staged data is therefore readable by others on the same lab network; integrity is protected by hash verification, confidentiality is not.
+- A transfer drive may be wiped by IT (re-image, maintenance). Keep your originals.
+- Dependencies that Houdini cannot resolve without cooking (expressions) are listed as *unresolved*, not guessed.
+- Absolute references to a USB drive path cannot exist on workers; use `$HIP`/`$JOB`-relative paths or keep assets inside the project folder.

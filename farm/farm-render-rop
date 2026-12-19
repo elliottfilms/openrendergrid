@@ -7,6 +7,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import farm_validate
 
 hip, rop, parm, val, f1, f2, step = sys.argv[1:8]
+try:                                   # staged project: tell the farm this machine is reading it (blocks cleanup until the task ends)
+    import farm_jobstore; farm_jobstore.hold_lease(hip)
+except Exception as _e:
+    print(f"(storage lease not recorded: {_e})", flush=True)
 try: hou.hipFile.load(hip)
 except hou.LoadWarning as e: print(e)
 n = hou.node(rop)
