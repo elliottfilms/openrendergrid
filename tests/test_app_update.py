@@ -2,11 +2,15 @@
 import atexit, json, os, shutil, subprocess, sys, tempfile, unittest
 
 TMP = tempfile.mkdtemp(prefix="orgrid-test-"); atexit.register(shutil.rmtree, TMP, True)
-os.environ["HOME"] = TMP                                  # farm_platform derives every path from these, so set them first
+_REAL = {k: os.environ.get(k) for k in ("HOME", "ORGRID_HOME")}
+os.environ["HOME"] = TMP                                  # farm_platform derives every path from these, so set them first ...
 os.environ["ORGRID_HOME"] = os.path.join(TMP, ".farm")
 BIN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "farm")
 sys.path.insert(0, BIN)
 import farm_platform as P, farm_update as U            # noqa: E402
+for _k, _v in _REAL.items():                              # ... and put them back at once. A test must NEVER leave HOME pointing at a temp folder: Houdini started by a later
+    if _v is None: os.environ.pop(_k, None)               # test would then start its licence daemon (hserver) without ~/.sesi_licenses.pref and pick the wrong licence server
+    else: os.environ[_k] = _v                             # (this exact thing broke the licence on one lab machine)
 
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 OK_TEST = "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n"
@@ -22,7 +26,8 @@ class Updater(unittest.TestCase):
     def setUpClass(cls):
         cls.remote = os.path.join(TMP, "remote.git"); cls.work = os.path.join(TMP, "work")
         sh("git", "init", "-q", "--bare", "-b", "dev", cls.remote); sh("git", "clone", "-q", cls.remote, cls.work)
-        os.environ["ORGRID_REPO"], os.environ["ORGRID_BRANCH"] = cls.remote, "dev"
+        for k, v in (("ORGRID_REPO", cls.remote), ("ORGRID_BRANCH", "dev")):
+            cls.addClassCleanup(lambda k=k, old=os.environ.get(k): os.environ.pop(k, None) if old is None else os.environ.__setitem__(k, old)); os.environ[k] = v
         U.ui_state = lambda: None; U.busy_jobs = lambda: []; U.restart_ui = lambda: "restart skipped in test"
 
     def release(self, version, script="echo one", tests=OK_TEST, pyfile="x = 1\n"):
@@ -38,6 +43,10 @@ class Updater(unittest.TestCase):
 
     def read(self, rel):
         return open(os.path.join(P.FARM_DIR, rel)).read()
+
+    def test_the_test_run_does_not_leave_the_environment_pointing_at_a_temp_folder(self):
+        self.assertFalse(os.environ.get("HOME", "").startswith(("/tmp/orgrid-test-", TMP)), os.environ.get("HOME"))
+        self.assertNotIn("ORGRID_HOME", os.environ)
 
     def test_full_lifecycle(self):
         v1 = self.release("1.0.0")

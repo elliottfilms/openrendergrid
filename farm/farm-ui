@@ -505,7 +505,8 @@ def submit(p):
     name = p.get("name") or os.path.splitext(os.path.basename(sc))[0]
     parts = [f"export HOME={shlex.quote(HOME)} USER={shlex.quote(os.environ.get('USER', ''))} LOGNAME={shlex.quote(os.environ.get('USER', ''))}", "&&",
              "cd", shlex.quote(f"/opt/{hfs}"), "&&", "source ./houdini_setup_bash >/dev/null 2>&1", "&&"]
-    rf = remap_file(p.get("remap"))
+    auto = (getattr(_SG, "ctx", None) or {}).get("overrides") if p.get("autoOverrides", True) is not False else None      # staged project: use its copy of files only the original drive had
+    rf = remap_file(p.get("remap") or auto)
     if isinstance(rf, dict): return rf
     if rf: parts[0] += f" ORGRID_REMAP_FILE={shlex.quote(rf)}"
     if nice: parts += ["nice", "-n", str(nice)]
@@ -543,10 +544,10 @@ def submit(p):
     out = dl(*args)
     m = re.search(r"JobID=(\w+)", out)
     if not m: return {"error": out[-400:]}
-    jid = m.group(1); out_note = (getattr(_SG, "ctx", None) or {}).get("out_note"); storage_attach(jid)
+    jid = m.group(1); out_note = (getattr(_SG, "ctx", None) or {}).get("out_note"); n_ov = len(p.get("remap") or auto or []); storage_attach(jid)
     meta = load_meta(); meta[jid] = {"scene": sc, "rop": rop, "f1": f1, "f2": f2, "step": step, "dir": p.get("dir"), "glob": p.get("glob"), "ts": time.time()}
     save_meta(meta)
-    return {"id": jid, **({"output": p["dir"]} if p.get("dir") else {}), **({"note": out_note} if out_note else {})}
+    return {"id": jid, **({"output": p["dir"]} if p.get("dir") else {}), **({"note": out_note} if out_note else {}), **({"overrides": n_ov} if n_ov else {})}
 
 
 # ------------------------------------------------------------------ PDG / TOPs and staged pipelines (DAG)
@@ -731,7 +732,9 @@ def storage_gate(scene):
     try: sg = PRJ.prepare_submit(pid, live_names() or [ME])
     except JST.StoreError as e: return {"error": str(e)}
     if "error" in sg: return sg
-    _SG.ctx = {"workers": sg["workers"], "pid": pid, "excluded": sg["excluded"], "out_base": sg["out_base"], "out_root": sg["out_root"], "out_note": sg.get("out_note")}
+    try: ov = (PRJ.overrides_for_scene(scene) or {}).get("overrides", [])
+    except Exception: ov = []
+    _SG.ctx = {"workers": sg["workers"], "pid": pid, "excluded": sg["excluded"], "out_base": sg["out_base"], "out_root": sg["out_root"], "out_note": sg.get("out_note"), "overrides": ov}
     return None
 
 
@@ -872,6 +875,7 @@ def storage_get(what, q):
             return {"locations": STG.discover(include_hosts=False) + [l for l in STG.discover() if l["kind"] == "transfer-nfs"], "quota": STG.home_quota(), "user": STG.user(), "me": ME}
         if what == "analysis": return PRJ.analysis_status(q.get("id", ""))
         if what == "projects": return {"projects": [PRJ.progress(r["id"], st) if r["state"] != "unreachable" else r for r in st.list()], "usage": st.usage()}
+        if what == "overrides": return PRJ.overrides_for_scene(q.get("scene", "")) or {"project": None}
         if what == "deps":                                                  # dependency report of a staged project (recorded after inspecting the copy)
             r = st.get(q.get("id", "")); return r.get("deps") or {"note": r.get("note_deps") or "not inspected yet"}
         if what == "delete-plan": return st.delete_plan(q.get("id", ""), q.get("override") == "1")

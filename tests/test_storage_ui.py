@@ -67,6 +67,12 @@ class Gate(unittest.TestCase):
         ui.storage_gate(self.scene); ui.storage_attach("e" * 24)                                    # a job that Deadline still has stays a blocker
         PR.sync_jobs([], self.st, lookup=lambda jid: "Rendering"); self.assertEqual(self.st.get(self.rec["id"])["state"], "rendering")
 
+    def test_staged_copy_overrides_are_applied_automatically_unless_switched_off(self):
+        real = PR.overrides_for_scene; self.addCleanup(setattr, PR, "overrides_for_scene", real)
+        PR.overrides_for_scene = lambda scene, st=None: {"overrides": [{"node": "/stage/m/tex", "parm": "file", "value": "$HIP/tex/a.png", "from": "/ssd/tex/a.png"}]}
+        ui.storage_gate(self.scene); self.assertEqual(ui._SG.ctx["overrides"][0]["value"], "$HIP/tex/a.png")
+        auto = ui._SG.ctx["overrides"]; self.assertEqual(ui.remap_file(auto) is not None, True)
+
     def test_per_render_overrides_are_validated_and_written_for_the_workers(self):
         path = ui.remap_file([{"node": "/stage/m/tex", "parm": "file", "value": "$HIP/tex/a.png"}])
         self.assertTrue(os.path.isfile(path)); self.addCleanup(os.remove, path); self.assertEqual(json.load(open(path))[0]["parm"], "file")

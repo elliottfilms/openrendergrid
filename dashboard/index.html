@@ -133,7 +133,8 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
 <div class="scrim" id="scrimSubmit" onclick="if(event.target===this)closeSheets()"><div class="sheet" id="submitSheet">
   <h3>New Render</h3><div class="sub">Frames are split into tasks and shared across every machine that is free.</div>
   <div class="fld"><label>Scene</label><div class="row" style="flex-wrap:nowrap"><input class="in" id="fScene" placeholder="/home/…/scene.hipnc" oninput="sceneChanged()"><button class="btn" onclick="toggleBrowse()">Choose…</button></div>
-    <div id="browser" class="dirbox" style="display:none"></div></div>
+    <div id="browser" class="dirbox" style="display:none"></div>
+    <div id="ovBox" class="sub" style="display:none;margin-top:8px;padding:10px 12px;border-radius:12px;background:var(--field)"></div></div>
   <div class="fld"><div class="sw"><span>This is a TOP network (PDG / TOPs) <span class="sub">— cooks on one machine; frame range and output settings below are ignored</span></span><input class="tog" type="checkbox" id="fTops" onchange="setMode();DET={rops:[]};$('#fRop').innerHTML='<option value=\'\'>Press “Find nodes” →</option>'"></div></div>
   <div class="fld" id="topsSpread" style="display:none"><div class="sw"><span>Spread work items across machines <span class="sub">— needs a Deadline Scheduler node in the TOP network</span></span><input class="tog" type="checkbox" id="fSpread"></div><div class="sw"><span>Re-cook everything (Clean) <span class="sub">— ignore existing output files so every work item runs on the farm; overwrites outputs</span></span><input class="tog" type="checkbox" id="fClean"></div></div>
   <div class="fld" id="ropBox"><label id="ropLbl">Render node</label><div class="row" style="flex-wrap:nowrap"><select class="in" id="fRop" onchange="ropChanged()"><option value="">Press “Find nodes” →</option></select><button class="btn" id="btnDetect" onclick="detect()">Find nodes</button></div>
@@ -389,7 +390,14 @@ async function usdDetect(){const sc=$('#fScene').value.trim();USD=null;$('#prefl
   $('#detectMsg').textContent=`${d.layers.length} layer${d.layers.length==1?'':'s'}, ${d.assets.length} asset file${d.assets.length==1?'':'s'}, ${d.cameras.length} camera${d.cameras.length==1?'':'s'}. Stage range ${d.range[0]}–${d.range[1]}.`;
   const bad=[...d.missing.map(m=>`✗ missing: ${m.path}`),...d.unreachable.map(m=>`✗ not reachable from the farm: ${m.path}`)];
   $('#preflight').innerHTML=bad.length?`<div style="color:#ff453a">${bad.map(esc).join('<br>')}</div><div class="sub" style="margin-top:6px">Submitting is blocked until these are fixed.</div>`:`<span style="color:#30d158">✓ All ${d.layers.length} layers and ${d.assets.length} textures were found and are reachable from every machine.</span>`;summ()}
-function sceneChanged(){DET={rops:[]};USD=null;nameTouched=false;$('#fOutName').value='';setMode();$('#fRop').innerHTML='<option value="">Press “Find nodes” →</option>';$('#detectMsg').textContent='';$('#outInfo').textContent='Choose a render node to see where the frames will go.'}
+let ovTimer=null;
+function ovCheck(){clearTimeout(ovTimer);ovTimer=setTimeout(async()=>{const b=$('#ovBox'),sc=($('#fScene').value||'').trim();
+  if(!sc.includes('/.orgrid/')){b.style.display='none';b.innerHTML='';return}
+  const d=await api('/api/storage/overrides?scene='+encodeURIComponent(sc));if(!d||!d.project){b.style.display='none';return}
+  b.style.display='block';
+  b.innerHTML=`<b>Staged project detected.</b> Only machines that can read it get tasks.<br>Frames will be written to <span class="mono">${esc(d.output_folder)}/&lt;date-time&gt;/</span> (the master machine’s transfer drive).`+
+   (d.overrides.length?`<br><label style="display:inline-flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="ovUse" checked> Use the staged copy of ${d.overrides.length} file(s) that the scene finds only by the original drive’s path (this render only; no scene is changed)</label><div class="mono" style="font-size:12px;margin-top:4px">${d.overrides.map(o=>esc(o.from.split('/').slice(-3).join('/'))+' → '+esc(o.value)).join('<br>')}</div>`:'')},250)}
+function sceneChanged(){ovCheck();DET={rops:[]};USD=null;nameTouched=false;$('#fOutName').value='';setMode();$('#fRop').innerHTML='<option value="">Press “Find nodes” →</option>';$('#detectMsg').textContent='';$('#outInfo').textContent='Choose a render node to see where the frames will go.'}
 async function detect(){const sc=$('#fScene').value.trim();if(!sc)return;if(isUsd())return usdDetect();if(isTops())return topsDetect();const b=$('#btnDetect');b.disabled=true;b.textContent='Reading…';$('#detectMsg').textContent='Opening the scene headless — this takes 10–30 seconds…';
   DET=await api('/api/detect',{scene:sc,f1:+$('#fF1').value||1});b.disabled=false;b.textContent='Find nodes';
   if(DET.error){$('#detectMsg').textContent=DET.error;$('#detectMsg').className='msg err';return}$('#detectMsg').className='msg';
@@ -417,9 +425,9 @@ async function submitJob(){const e=$('#submitErr');e.textContent='';
   if(!$('#fScene').value||!r){e.textContent='Choose a scene and a render node first.';return}
   const b=$('#btnSubmit');b.disabled=true;b.textContent='Submitting…';
   const res=await api('/api/submit',{scene:$('#fScene').value.trim(),rop:r.path,f1:+$('#fF1').value,f2:+$('#fF2').value,step:+$('#fStep').value||1,chunk:+$('#fChunk').value||1,
-    name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,renderLicense:$('#fLic').checked,suspended:$('#fSusp').checked,dir:r.dir,glob:r.glob,outDir:od,nameTpl:($('#fOutName').value||'').trim(),hasFrame:r.hasFrame,parm:r.parm,raw:r.raw,out:r.out});
+    name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,renderLicense:$('#fLic').checked,autoOverrides:!($('#ovUse')&&!$('#ovUse').checked),suspended:$('#fSusp').checked,dir:r.dir,glob:r.glob,outDir:od,nameTpl:($('#fOutName').value||'').trim(),hasFrame:r.hasFrame,parm:r.parm,raw:r.raw,out:r.out});
   b.disabled=false;b.textContent='Submit';
-  if(res.error){e.textContent=res.error;return}closeSheets();toast(res.note?res.note:(res.output?'Sent. Frames go to '+res.output:'Sent to the farm'));}
+  if(res.error){e.textContent=res.error;return}closeSheets();toast(res.note?res.note:(res.output?'Sent. Frames go to '+res.output+(res.overrides?' · '+res.overrides+' file(s) read from the staged copy':''):'Sent to the farm'));}
 
 /* ---------- Project Storage & Submission ---------- */
 const GB=n=>n==null?'?':n>=1099511627776?(n/1099511627776).toFixed(2)+' TB':n>=1073741824?(n/1073741824).toFixed(1)+' GB':n>=1048576?(n/1048576).toFixed(0)+' MB':(n/1024).toFixed(0)+' KB';

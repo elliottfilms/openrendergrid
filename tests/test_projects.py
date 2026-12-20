@@ -153,6 +153,22 @@ class Flow(unittest.TestCase):
         self.assertEqual(S.output_base("pcX", "/net/a/transfer"), "/net/pcX/transfer")
         with self.assertRaises(ValueError): S.output_base("bad name;rm", "/net/a/transfer")
 
+    def test_files_known_only_by_the_original_drives_path_get_a_staged_copy_override(self):
+        pid = self.stage(); PR.stage_run(pid); rec = PR.store().get(pid)
+        open(os.path.join(rec["root"], "tex", "b.exr"), "wb").write(b"b")                                    # exists in the staged copy
+        a = {"items": [{"kind": "outside", "node": "/stage/mat/tex", "parm": "file", "raw": self.ssd + "/tex/b.exr"},
+                       {"kind": "outside", "node": "/stage/mat/other", "parm": "file", "raw": self.ssd + "/tex/not_staged.exr"},          # not in the copy: no suggestion
+                       {"kind": "outside", "node": "/stage/mat/home", "parm": "file", "raw": "/home/someone/FabBridge/x.exr"},            # shared home: workers see it already
+                       {"kind": "outside", "node": "/stage/mat/expr", "parm": "file", "raw": "`chs('a')`"},
+                       {"kind": "inside", "node": "/stage/mat/in", "parm": "file", "raw": self.ssd + "/tex/a.exr"}]}
+        ov = PR.suggest_overrides(a, rec)
+        self.assertEqual(ov, [{"node": "/stage/mat/tex", "parm": "file", "value": "$HIP/tex/b.exr", "from": self.ssd + "/tex/b.exr"}])
+
+    def test_scene_in_a_staged_project_reports_overrides_and_the_output_folder(self):
+        pid = self.stage(); PR.stage_run(pid); rec = PR.store().get(pid); scene = os.path.join(rec["root"], rec["hip"]); open(scene, "w").write("s")
+        r = PR.overrides_for_scene(scene); self.assertEqual(r["project"], pid); self.assertIn("/out/" + pid, r["output_folder"]); self.assertTrue(r["output_folder"].startswith(r["output_drive"]))
+        self.assertIsNone(PR.overrides_for_scene(self.ssd + "/city.hip"))
+
     def test_unstaged_project_cannot_be_submitted(self):
         pid = self.stage(); self.assertIn("not staged", PR.prepare_submit(pid, ["w"], probe=lambda w, b: {"ok": True})["error"])
 

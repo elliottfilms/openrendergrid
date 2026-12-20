@@ -89,6 +89,36 @@ def inspect_copy(pid, st=None, hfs=None):
     return b
 
 
+def suggest_overrides(analysis, rec):
+    """Files the scene reaches by the ORIGINAL drive's absolute path (a path render machines cannot see) that exist at the same place in the staged copy.
+    Returns per-render overrides {node, parm, value, from}: the value is relative to $HIP, so every machine resolves it inside the staged project.
+    Nothing is written to any scene; the farm applies these in the render process only (see farm_remap.py)."""
+    src = ((rec.get("source") or {}).get("path") or "").rstrip("/"); root = rec["root"]
+    if not src: return []
+    hip_dir = os.path.dirname(os.path.join(root, rec.get("hip") or ""))
+    out, seen = [], set()
+    for it in analysis.get("items", []):
+        raw = it.get("raw") or ""
+        if it.get("kind") != "outside" or not it.get("node") or not it.get("parm") or "`" in raw or not raw.startswith(src + "/"): continue
+        target = os.path.join(root, raw[len(src) + 1:])
+        if not os.path.exists(target) or (it["node"], it["parm"]) in seen: continue
+        seen.add((it["node"], it["parm"]))
+        out.append({"node": it["node"], "parm": it["parm"], "value": "$HIP/" + os.path.relpath(target, hip_dir), "from": raw})
+    return out
+
+
+def overrides_for_scene(scene, st=None):
+    """For a scene inside a staged project: the suggested overrides, where frames will go, and which project it is. None if not a staged scene."""
+    import re
+    m = re.match(r"^(.*?)/\.orgrid/" + re.escape(S.user()) + r"/projects/([^/]+)/", os.path.realpath(scene) + "/")
+    if not m: return None
+    st = st or store(); pid = m.group(2); rec = st.get(pid)
+    try: a = json.load(open(os.path.join(os.path.dirname(_manifest_path(rec)), pid + ".deps.json")))
+    except (OSError, ValueError): a = {"items": []}
+    out_root = S.output_base(None, rec["base"])
+    return {"project": pid, "overrides": suggest_overrides(a, rec), "inspected": a.get("inspected", True), "output_folder": os.path.join(S.managed_root(out_root), "out", pid), "output_drive": out_root}
+
+
 def analysis_status(aid):
     t = dict(_tasks.get(aid) or {})
     if t.get("state") == "done" or not t:

@@ -56,6 +56,13 @@ Never deleted: anything while a render is queued/rendering, or while a worker ho
 | Project shows *unreachable* | the machine holding it is off; it returns when that machine does |
 | A file you did not expect is missing from the staged folder | other students can modify `/transfer`; press **Verify** to re-check and repair from the source |
 
+## Run-through: render a staged project (frames to the master machine's drive)
+1. Open the dashboard (click **OpenRenderGrid**). Make sure the machines you want show *Idle*. Under **Project Storage & Submission** your project must say **staged** (or **completed**). If it does not exist yet, stage it first (Safe mode on).
+2. **New Render**, **Choose…**, pick the staged scene inside the project folder (the staged project's *Render…* button fills it in). A box appears: *Staged project detected*, the folder the frames will be written to (on the master's drive), and, if the scene reaches any file by the original drive's path, a ticked line *Use the staged copy of N file(s)…* with each file listed. Leave it ticked.
+3. **Find nodes**, choose the render node, the frame range (try 2 frames or every 10th first), file name with `$F4`, Houdini version, **Submit**. The confirmation shows the exact output folder.
+4. Watch it in **Jobs**. Frames appear in `/net/<master>/transfer/.orgrid/<you>/out/<project>/<date-time>/` (on the master itself: `/transfer/…`).
+5. Copy the frames where you need them with `rsync -a <that folder>/ <destination>/` (read-only on the source). Nothing in `out/` is ever deleted by the farm.
+
 ## Where rendered frames go
 By default to the **master machine's** transfer drive: the machine running the farm (the one named in `~/.farm/dbhost`, normally the one you sit at): `/net/<master>/transfer/.orgrid/<you>/out/<project>/<date-time>/` (on the master itself the same folder is `/transfer/.orgrid/<you>/out/…`). Not in your home folder, not on your external drive (the farm only reads that), and not mixed into the staged project, so removing the project never removes renders.
 Before a job is accepted the farm creates its folder on that drive, proves it can write there, and asks every worker whether it can read the project **and** write the output; workers that cannot are left out and named. If the master's drive cannot be used, frames go next to the project instead and the dashboard says so. The submit answer and the dashboard toast show the exact folder.
