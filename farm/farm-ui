@@ -479,6 +479,19 @@ def submit_usd(p):
 
 
 # ------------------------------------------------------------------ submit
+def remap_file(items):
+    """Write the per-render parameter overrides to a small file every worker can read (shared home). Validated; returns its path, None, or {error}."""
+    if not items: return None
+    import farm_remap, uuid
+    try:
+        if not isinstance(items, list) or len(items) > 50: raise ValueError("too many overrides")
+        d = os.path.join(FARM, "run", "remap"); os.makedirs(d, exist_ok=True); path = os.path.join(d, uuid.uuid4().hex + ".json")
+        json.dump(items, open(path, "w")); farm_remap.load(path)                     # round-trip validates every entry
+        return path
+    except (ValueError, TypeError, OSError) as e:
+        return {"error": f"Invalid parameter override: {e}"}
+
+
 def submit(p):
     if p.get("kind") == "usd": return submit_usd(p)
     sc, rop = p["scene"], p["rop"]
@@ -492,6 +505,9 @@ def submit(p):
     name = p.get("name") or os.path.splitext(os.path.basename(sc))[0]
     parts = [f"export HOME={shlex.quote(HOME)} USER={shlex.quote(os.environ.get('USER', ''))} LOGNAME={shlex.quote(os.environ.get('USER', ''))}", "&&",
              "cd", shlex.quote(f"/opt/{hfs}"), "&&", "source ./houdini_setup_bash >/dev/null 2>&1", "&&"]
+    rf = remap_file(p.get("remap"))
+    if isinstance(rf, dict): return rf
+    if rf: parts[0] += f" ORGRID_REMAP_FILE={shlex.quote(rf)}"
     if nice: parts += ["nice", "-n", str(nice)]
     od = (p.get("outDir") or "").strip()
     if not od and getattr(_SG, "ctx", None) and p.get("parm") and p.get("raw"):      # staged project: write renders OUTSIDE the staged data, in the farm's out folder
@@ -856,6 +872,8 @@ def storage_get(what, q):
             return {"locations": STG.discover(include_hosts=False) + [l for l in STG.discover() if l["kind"] == "transfer-nfs"], "quota": STG.home_quota(), "user": STG.user(), "me": ME}
         if what == "analysis": return PRJ.analysis_status(q.get("id", ""))
         if what == "projects": return {"projects": [PRJ.progress(r["id"], st) if r["state"] != "unreachable" else r for r in st.list()], "usage": st.usage()}
+        if what == "deps":                                                  # dependency report of a staged project (recorded after inspecting the copy)
+            r = st.get(q.get("id", "")); return r.get("deps") or {"note": r.get("note_deps") or "not inspected yet"}
         if what == "delete-plan": return st.delete_plan(q.get("id", ""), q.get("override") == "1")
     except (JST.StoreError, KeyError, OSError) as e:
         return {"error": str(e)}
@@ -865,7 +883,7 @@ def storage_get(what, q):
 def storage_post(what, p):
     st = PRJ.store()
     try:
-        if what == "analyze": return PRJ.start_analysis(p.get("source", ""), p.get("hip"), p.get("hfs"))
+        if what == "analyze": return PRJ.start_analysis(p.get("source", ""), p.get("hip"), p.get("hfs"), p.get("inspect", True) is not False)
         if what == "recommend": return PRJ.recommend(p["id"], live_names() or [ME], p.get("mode", "whole"))
         if what == "stage": return PRJ.begin_stage(p["id"], p["location"], p.get("mode", "whole"), live_names() or [ME], st)
         if what == "project":

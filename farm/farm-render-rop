@@ -15,6 +15,10 @@ try: hou.hipFile.load(hip)
 except hou.LoadWarning as e: print(e)
 n = hou.node(rop)
 if n is None: sys.exit("render node not found: " + rop)
+try:                                   # reviewed per-render parameter overrides (see farm_remap.py); nothing is saved
+    import farm_remap; farm_remap.apply(hou, farm_remap.load())
+except Exception as _e:
+    sys.exit(f"could not apply the render overrides: {_e}")
 if parm and val: n.parm(parm).set(val)
 n.parm("trange").set(1) if n.parm("trange") else None
 a, b, st = float(f1), float(f2), max(1.0, float(step))

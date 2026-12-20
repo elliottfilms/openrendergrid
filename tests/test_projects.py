@@ -47,6 +47,22 @@ class Flow(unittest.TestCase):
         self.assertEqual(a["source"]["kind"], "other" if False else a["source"]["kind"]); self.assertEqual(a["hip_rel"], "city.hip")
         self.assertGreater(s["whole_project_bytes"], s["referenced_inside_bytes"]); self.assertEqual(s["missing"], 0)
 
+    def test_safe_mode_never_opens_the_original_and_inspects_the_copy(self):
+        opened = []
+        D.inspect = lambda hip, root=None, hfs=None, timeout=900: (opened.append(hip), D.analyze({**self.coll, "hip": hip}, root))[1]
+        import time
+        r = PR.start_analysis(self.ssd, inspect=False)
+        for _ in range(100):
+            s = PR.analysis_status(r["id"])
+            if s["state"] == "done": break
+            time.sleep(0.05)
+        a = s["analysis"]; self.assertEqual(opened, []); self.assertFalse(a["inspected"]); self.assertGreater(a["summary"]["whole_project_bytes"], 0)    # looked, did not open
+        pid = PR.begin_stage(r["id"], "transfer:test", "whole", ["w1"])["id"]; self.assertEqual(PR.stage_run(pid), "staged")
+        root = PR.store().get(pid)["root"]; self.assertEqual(len(opened), 1); self.assertTrue(opened[0].startswith(root), opened[0])             # Houdini opened the COPY only
+        self.assertFalse(opened[0].startswith(self.ssd))
+        self.assertIn("summary", PR.store().get(pid)["deps"])
+        self.assertTrue(json.load(open(os.path.join(os.path.dirname(PR._manifest_path(PR.store().get(pid))), pid + ".deps.json")))["inspected"])
+
     def test_unapproved_source_is_refused(self):
         self.assertIn("error", PR.start_analysis("/etc")); self.assertIn("error", PR.start_analysis(self.ssd + "/nope"))
 

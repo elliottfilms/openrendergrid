@@ -52,7 +52,7 @@ def storage_cmd(a, out, fail):
         out("\n".join("  ".join(str(c).ljust(w[i]) for i, c in enumerate(x)) for x in rows)); out(f"farm storage in use: {_gb(r['usage']['total_bytes'])}"); return 0
     if not a.arg: return fail("give a path (analyze) or an id")
     if a.action == "analyze":
-        r = call("POST", "/api/storage/analyze", {"source": os.path.abspath(a.arg)})
+        r = call("POST", "/api/storage/analyze", {"source": os.path.abspath(a.arg), "inspect": not a.no_inspect})
         if "error" in r: return fail(r["error"])
         for _ in range(900):
             s = call("GET", "/api/storage/analysis?id=" + r["id"])
@@ -99,7 +99,7 @@ def main(argv=None, out=print):
     p = sub.add_parser("logs", help="tail a job's log"); p.add_argument("job"); p.add_argument("-n", type=int, default=100); p.add_argument("--errors", action="store_true")
     p = sub.add_parser("storage", help="large projects: storage list | analyze SRC | recommend ID | stage ID [--to LOC] [--mode whole|referenced] | cancel|resume|verify|archive PID | remove PID [--yes]")
     p.add_argument("action", choices=["list", "usage", "analyze", "recommend", "stage", "cancel", "resume", "verify", "archive", "remove"]); p.add_argument("arg", nargs="?")
-    p.add_argument("--to"); p.add_argument("--mode", default="whole", choices=["whole", "referenced"]); p.add_argument("--yes", action="store_true")
+    p.add_argument("--no-inspect", action="store_true", help="analyze: do not open the scene on the original drive (use for irreplaceable originals)"); p.add_argument("--to"); p.add_argument("--mode", default="whole", choices=["whole", "referenced"]); p.add_argument("--yes", action="store_true")
     a = ap.parse_args(argv)
 
     def fail(msg):

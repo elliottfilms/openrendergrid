@@ -56,6 +56,12 @@ Never deleted: anything while a render is queued/rendering, or while a worker ho
 | Project shows *unreachable* | the machine holding it is off; it returns when that machine does |
 | A file you did not expect is missing from the staged folder | other students can modify `/transfer`; press **Verify** to re-check and repair from the source |
 
+## Irreplaceable originals: safe mode
+Tick **Safe mode** (CLI: `farm storage analyze --no-inspect`) and the farm only *looks* at the folder (sizes and file list) and never opens the scene on the original drive. Everything it writes goes to the staging drive; after the copy is verified, Houdini inspects the **copy** and the dependency report is attached to the project. Before and after, compare a listing of the original (`find … -printf '%P\t%s\t%T@\n' | sort | sha256sum`) to see that nothing changed.
+
+## Files the render machines cannot see (per-render overrides)
+A scene that points at a file by an absolute path that exists only on the machine it was made on (for example `/run/media/<you>/<drive>/…`) cannot find that file on a worker. The analysis lists these as *outside the project folder*. Instead of editing the scene (original or copy), a job can carry a reviewed list of overrides (`"remap": [{"node": "/stage/mat/tex", "parm": "file", "value": "$HIP/tex/a.png"}]` in the submit request). The render process sets exactly those parameters after loading the scene, prints every change in the job log, and saves nothing.
+
 ## Limits and honest caveats
 - `/transfer` has **no per-user permissions**: any student can read, change or delete files there. Staged data is therefore readable by others on the same lab network; integrity is protected by hash verification, confidentiality is not.
 - A transfer drive may be wiped by IT (re-image, maintenance). Keep your originals.

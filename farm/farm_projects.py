@@ -41,16 +41,16 @@ def find_hips(root, depth=2):
     return sorted(out)
 
 
-def start_analysis(source, hip=None, hfs=None):
+def start_analysis(source, hip=None, hfs=None, inspect=True):
     """Returns {id} at once; the work (scan + Houdini inspection) runs in a thread and is polled with analysis_status()."""
     if not S.allowed_location(source, "read", bases=BASES): return {"error": "That location is not one the farm may read (use your home, a connected drive, or a transfer drive)."}
     if not os.path.exists(source): return {"error": "Path not found. Is the drive still connected?"}
     aid = "a" + secrets.token_hex(4); _tasks[aid] = {"state": "scanning", "ts": time.time()}
-    threading.Thread(target=_analyze_thread, args=(aid, source, hip, hfs), daemon=True).start()
+    threading.Thread(target=_analyze_thread, args=(aid, source, hip, hfs, inspect), daemon=True).start()
     return {"id": aid}
 
 
-def _analyze_thread(aid, source, hip, hfs):
+def _analyze_thread(aid, source, hip, hfs, inspect=True):
     t = _tasks[aid]
     try:
         if os.path.isfile(source): hip, root = source, os.path.dirname(source)
@@ -59,13 +59,34 @@ def _analyze_thread(aid, source, hip, hfs):
             if not hips: raise RuntimeError("No Houdini scene (.hip, .hiplc, .hipnc) found in that folder.")
             if hip is None and len(hips) > 1: t.update(state="choose-hip", hips=[os.path.relpath(h, root) for h in hips]); return
             hip = os.path.join(root, hip) if hip else hips[0]
-        t.update(state="inspecting", hip=hip, root=root)
-        a = D.inspect(hip, root, hfs)
+        t.update(state="inspecting" if inspect else "scanning", hip=hip, root=root)
+        a = D.inspect(hip, root, hfs) if inspect else quick_analysis(hip, root)
         a["source"] = {"path": root, "kind": kind_of(root)}; a["hip_rel"] = os.path.relpath(hip, root); a["id"] = aid; a["created"] = time.time()
         os.makedirs(ANALYSIS_DIR, exist_ok=True); T._atomic_write(os.path.join(ANALYSIS_DIR, aid + ".json"), a)
         t.update(state="done")
     except Exception as e:      # shown to the user as text, never a stack trace
         t.update(state="error", error=str(e)[:300])
+
+
+def quick_analysis(hip, root):
+    """Safe mode for irreplaceable originals: only LOOK at the folder (sizes), never open the scene in Houdini on the original drive.
+    The scene is inspected later on the staged copy."""
+    ok, n, size, trunc = D._measure(root, budget=1800)
+    return {"hip": hip, "project_root": root, "houdini": None, "HIP": root, "JOB": root, "items": [], "needs_decision": [], "inspected": False,
+            "summary": {"references": 0, "whole_project_files": n, "whole_project_bytes": size, "referenced_inside_bytes": size, "referenced_inside_files": n,
+                        "outside_bytes": 0, "outside_files": 0, "estimated": trunc, "missing": 0, "unresolved": 0, "system": 0, "outputs": 0}}
+
+
+def inspect_copy(pid, st=None, hfs=None):
+    """After staging in safe mode: let Houdini open the COPY and record its dependencies. The original is never opened."""
+    st = st or store(); rec = st.get(pid); mp = _manifest_path(rec); dp = os.path.join(os.path.dirname(mp), pid + ".deps.json")
+    a = json.load(open(dp))
+    if a.get("inspected", True): return a
+    b = D.inspect(os.path.join(rec["root"], rec["hip"]), rec["root"], hfs)
+    b.update(source=a["source"], hip_rel=a["hip_rel"], id=a.get("id"), created=a.get("created"), inspected=True, inspected_on="the staged copy")
+    T._atomic_write(dp, b)
+    rec = st.get(pid); rec["deps"] = {"summary": b["summary"], "needs_decision": b["needs_decision"][:50]}; st.save(rec)
+    return b
 
 
 def analysis_status(aid):
@@ -146,7 +167,13 @@ def stage_run(pid, st=None, wait_limit=None):
         st.transition(pid, "transferring", f"{len(bad)} file(s) failed verification; sending them again")
     else:
         st.transition(pid, "failed", "verification kept failing"); return "failed"
-    st.transition(pid, "staged", "all files verified"); return "staged"
+    st.transition(pid, "staged", "all files verified")
+    try: inspect_copy(pid, st)
+    except Exception as e:                                         # not fatal: the project IS staged; only the dependency report is missing
+        try:
+            rec = st.get(pid); rec["note_deps"] = f"dependency inspection of the copy failed: {str(e)[:200]}"; st.save(rec)
+        except Exception: pass
+    return "staged"
 
 
 def progress(pid, st=None):

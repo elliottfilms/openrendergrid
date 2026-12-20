@@ -184,7 +184,8 @@ table{width:100%;border-collapse:collapse;font-size:13.5px} td,th{padding:7px 8p
 <div class="scrim" id="scrimStage" onclick="if(event.target===this)stClose()"><div class="sheet wide" id="stageSheet">
   <h3>Stage a project</h3><div class="sub">The farm checks the project, picks where it can live so every machine can read it, copies it once and verifies every file. Your original is never changed and nothing goes into your home folder.</div>
   <div class="fld"><label>1 · Project folder or scene</label><div class="row" style="flex-wrap:nowrap"><input class="in" id="stSrc" placeholder="/run/media/you/MY_SSD/city or …/scene.hip"><button class="btn" onclick="stChoose()">Choose…</button><button class="btn primary" id="stGo" onclick="stAnalyse()">Check project</button></div>
-    <div class="row" id="stChips" style="gap:8px;margin-top:8px"></div></div>
+    <div class="row" id="stChips" style="gap:8px;margin-top:8px"></div>
+    <label class="sub" style="display:block;margin-top:8px"><input type="checkbox" id="stSafe"> Safe mode: do not open the scene on this drive; only read it, and let Houdini inspect the copy instead (use this for irreplaceable originals)</label></div>
   <div class="sub" id="stStatus" style="margin:10px 0"></div>
   <div id="stResult"></div><div class="err" id="stErr" style="color:var(--red);margin-top:8px"></div>
 </div></div>
@@ -456,7 +457,7 @@ async function stOpen(){$('#scrimStage').classList.add('show');$('#stErr').textC
 function stChoose(){openPicker({mode:'dir',cb:p=>{$('#stSrc').value=p}})}
 async function stAnalyse(hip){const src=$('#stSrc').value.trim();$('#stErr').textContent='';if(!src){$('#stErr').textContent='Choose the project folder or scene first.';return}
   $('#stResult').innerHTML='';$('#stGo').disabled=true;$('#stStatus').textContent='Scanning the project…';
-  const r=await api('/api/storage/analyze',{source:src,hip:hip||null});if(r.error){$('#stErr').textContent=r.error;$('#stStatus').textContent='';$('#stGo').disabled=false;return}
+  const r=await api('/api/storage/analyze',{source:src,hip:hip||null,inspect:!$('#stSafe').checked});if(r.error){$('#stErr').textContent=r.error;$('#stStatus').textContent='';$('#stGo').disabled=false;return}
   ST.aid=r.id;const tick=async()=>{const s=await api('/api/storage/analysis?id='+r.id);
     if(s.state==='scanning'||s.state==='inspecting'){$('#stStatus').textContent=s.state==='scanning'?'Scanning the project…':'Houdini is reading the scene to find every file it needs. This can take a minute for a big scene.';ST.timer=setTimeout(tick,1500);return}
     $('#stGo').disabled=false;$('#stStatus').textContent='';
@@ -472,7 +473,7 @@ function stShowAnalysis(){const a=ST.an,s=a.summary;
     ${a.needs_decision.length?`<div class="fld"><label>Needs your attention — nothing is silently left out</label><table>${a.needs_decision.slice(0,25).map(n=>`<tr><td class="mono" style="font-size:12px">${esc(n.resolved||n.raw)}</td><td>${esc(n.kind)}</td><td>${esc(n.why)}${n.bytes?' · '+GB(n.bytes):''}</td></tr>`).join('')}</table>
       <div class="sub">“Outside” files must be at the same path on every machine. Put them in the project folder, or accept that renders needing them may fail. Missing files will render as missing.</div></div>`:''}
     <div class="fld"><label>2 · What to copy</label><label class="sub" style="display:block"><input type="radio" name="stMode" value="whole" checked> Whole project folder (${GB(s.whole_project_bytes+s.outside_bytes)}) — safest, keeps everything</label>
-    <label class="sub" style="display:block"><input type="radio" name="stMode" value="referenced"> Only the files this scene uses (${GB(s.referenced_inside_bytes+s.outside_bytes)}) — smaller</label></div>
+    <label class="sub" style="display:block"><input type="radio" name="stMode" value="referenced" ${a.inspected===false?'disabled':''}> Only the files this scene uses${a.inspected===false?' (not available in safe mode)':''} (${GB(s.referenced_inside_bytes+s.outside_bytes)}) — smaller</label></div>
     <button class="btn primary" id="stRec" onclick="stRecommend()">Check storage options</button><div id="stRecOut"></div>`}
 async function stRecommend(){const mode=document.querySelector('input[name=stMode]:checked').value;$('#stRec').disabled=true;$('#stRecOut').innerHTML='<div class="sub" style="margin-top:8px">Testing every place and every machine…</div>';
   const r=await api('/api/storage/recommend',{id:ST.aid,mode});$('#stRec').disabled=false;if(r.error){$('#stRecOut').innerHTML=`<div class="err" style="color:var(--red)">${esc(r.error)}</div>`;return}ST.rec=r;

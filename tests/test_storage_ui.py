@@ -66,6 +66,11 @@ class Gate(unittest.TestCase):
         ui.storage_gate(self.scene); ui.storage_attach("e" * 24)                                    # a job that Deadline still has stays a blocker
         PR.sync_jobs([], self.st, lookup=lambda jid: "Rendering"); self.assertEqual(self.st.get(self.rec["id"])["state"], "rendering")
 
+    def test_per_render_overrides_are_validated_and_written_for_the_workers(self):
+        path = ui.remap_file([{"node": "/stage/m/tex", "parm": "file", "value": "$HIP/tex/a.png"}])
+        self.assertTrue(os.path.isfile(path)); self.addCleanup(os.remove, path); self.assertEqual(json.load(open(path))[0]["parm"], "file")
+        self.assertIsNone(ui.remap_file(None)); self.assertIn("error", ui.remap_file([{"node": "bad", "parm": "p", "value": "v"}]))
+
     def test_job_states_flow_back_to_the_project(self):
         ui.storage_gate(self.scene); ui.storage_attach("c" * 24)
         PR.sync_jobs([{"id": "c" * 24, "status": "Rendering"}], self.st); self.assertEqual(self.st.get(self.rec["id"])["state"], "rendering")
