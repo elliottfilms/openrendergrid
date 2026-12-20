@@ -5,6 +5,7 @@
 - Scenes may now live on connected drives and transfer drives as well as in home (`under_home` replaced by an approved-places check; links are still resolved first).
 - New machines trust themselves: on login each machine adds its own ssh host keys to the shared known_hosts (`farm_trust.py`), so the farm can reach it with no prompt and nothing accepted from the network.
 - Rendered frames go to the master machine's transfer drive by default (`output_host` in `storage.json`); workers must be able to write there as well as read the project.
+- One broken machine can no longer fail a job: display check in the task, machines without a desktop session left out of Karma jobs, failing machines taken off a running job (`farm_guard.py`), no job-level error limit.
 - `/transfer/...` scene and output paths chosen in the dashboard are rewritten to `/net/<master>/transfer/...` (a plain /transfer path is a different disk on every machine, so frames were scattered over the workers' own drives); explicit frame lists for resubmitting only missing frames.
 - Staged projects: files the scene reaches only by the original drive's path are found in the staged copy automatically (per render, nothing saved); the New Render sheet shows them and the output folder.
 - Tests no longer leave HOME pointing at a temp folder (it made a later Houdini start its licence daemon without the licence-server preference).

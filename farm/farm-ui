@@ -466,7 +466,7 @@ def submit_usd(p):
     if engine == "xpu":
         gpu = [w["name"] for w in STATE.get("workers", []) if w.get("live") and str(w.get("gpu")) not in ("", "0")]
         have = sorted(set(have) & set(gpu)) if have else gpu
-    args += _wl(have, live)
+    args += _wl(have, live) + RESILIENT()
     if p.get("suspended"): args += ["-initialstatus", "Suspended"]
     res = dl(*args)
     m = re.search(r"JobID=(\w+)", res)
@@ -503,7 +503,7 @@ def remap_file(items):
 def submit(p):
     if p.get("kind") == "usd": return submit_usd(p)
     sc, rop = shared_path(p["scene"]), p["rop"]
-    shared_note = None
+    shared_note = None; display_note = None
     try: frame_list(p)
     except ValueError as e: return {"error": str(e)}
     f1, f2, step, chunk = int(p["f1"]), int(p["f2"]), int(p.get("step", 1)), int(p.get("chunk", 1))
@@ -552,7 +552,15 @@ def submit(p):
             "-frames", frame_list(p) or f"{f1}-{f2}" + (f"x{step}" if step > 1 else ""), "-chunksize", str(chunk), "-priority", str(pri), "-name", name]
     have = sorted(hfs_hosts().get(hfs, []))
     live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
-    args += _wl(have, live)                      # machines that lack this Houdini (or cannot read a staged project) get no tasks
+    wl = _wl(have, live); dead = []
+    if rop.startswith("/stage"):                      # Karma / Solaris needs the machine's desktop session: leave out machines whose session has ended
+        import farm_guard
+        dead = farm_guard.dead_display_machines(live)
+        if dead:
+            allowed = (set(wl[1][len("Whitelist="):].split(",")) if wl else set(live)) - set(dead)
+            if not allowed: return {"error": "No machine has a working graphical session right now (" + ", ".join(dead) + "). Sign in on the machines' desktops."}
+            wl = ["-prop", "Whitelist=" + ",".join(sorted(allowed))]; display_note = f"Left out {len(dead)} machine(s) whose desktop session has ended (Karma cannot start there): {', '.join(dead)}."
+    args += wl + RESILIENT()
     if p.get("suspended"): args += ["-initialstatus", "Suspended"]
     out = dl(*args)
     m = re.search(r"JobID=(\w+)", out)
@@ -560,7 +568,7 @@ def submit(p):
     jid = m.group(1); out_note = (getattr(_SG, "ctx", None) or {}).get("out_note"); n_ov = len(p.get("remap") or auto or []); storage_attach(jid)
     meta = load_meta(); meta[jid] = {"scene": sc, "rop": rop, "f1": f1, "f2": f2, "step": step, "dir": p.get("dir"), "glob": p.get("glob"), "ts": time.time()}
     save_meta(meta)
-    return {"id": jid, **({"output": p["dir"]} if p.get("dir") else {}), **({"note": out_note or shared_note} if (out_note or shared_note) else {}), **({"overrides": n_ov} if n_ov else {})}
+    return {"id": jid, **({"output": p["dir"]} if p.get("dir") else {}), **({"note": " ".join(x for x in (out_note, shared_note, display_note) if x)} if (out_note or shared_note or display_note) else {}), **({"overrides": n_ov} if n_ov else {})}
 
 
 # ------------------------------------------------------------------ PDG / TOPs and staged pipelines (DAG)
@@ -618,7 +626,7 @@ def submit_tops(p):
     name = p.get("name") or "TOPs " + os.path.basename(hip)
     cmdline = _hfs_prefix(hfs, int(p.get("nice", 0))) + f"hython {FARM}/bin/farm-tops cook {shlex.quote(hip)} {shlex.quote(node)}" + (" --clean" if p.get("clean") else "") + (" --spread" + _spread_hosts(hfs) if p.get("spread") else "")
     args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % cmdline, "-frames", "1", "-chunksize", "1",
-            "-priority", str(int(p.get("priority", 50))), "-name", name] + _whitelist(hfs)
+            "-priority", str(int(p.get("priority", 50))), "-name", name] + _whitelist(hfs) + RESILIENT()
     if p.get("suspended"): args += ["-initialstatus", "Suspended"]
     out = dl(*args); m = re.search(r"JobID=(\w+)", out)
     if not m: return {"error": out[-400:]}
@@ -924,7 +932,25 @@ def storage_post(what, p):
     return {"error": "bad request"}
 
 
-_tick = {"sync": 0, "dog": 0}
+_tick = {"sync": 0, "dog": 0, "guard": 0}
+GUARD = None
+
+
+def guard_tick():
+    """Every 30 s: take machines that keep failing OFF the running jobs (see farm_guard.py). The reason is shown in the dashboard state."""
+    global GUARD
+    import farm_guard
+    if GUARD is None: GUARD = farm_guard.Guard(dl)
+    for j in STATE.get("jobs", []):
+        if j.get("status") in ("Rendering", "Active"):
+            for jid, w, n, why in GUARD.scan(j["id"]):
+                STATE.setdefault("guard", []).append({"job": j["name"], "machine": w, "errors": n, "why": why, "ts": time.time()})
+                del STATE["guard"][:-20]
+
+
+def RESILIENT():
+    """Job properties so that errors on one machine can never fail the whole job: no job-level error limit, and a frame is only given up on after 25 tries."""
+    return ["-prop", "OverrideJobFailureDetection=True", "-prop", "FailureDetectionJobErrors=0", "-prop", "OverrideTaskFailureDetection=True", "-prop", "FailureDetectionTaskErrors=25"]
 
 
 def _job_status(jid):
@@ -940,6 +966,10 @@ def storage_tick():
     if now - _tick["sync"] > 30:
         _tick["sync"] = now
         try: PRJ.sync_jobs(STATE.get("jobs", []), lookup=_job_status)
+        except Exception: pass
+    if now - _tick["guard"] > 30:
+        _tick["guard"] = now
+        try: guard_tick()
         except Exception: pass
     if now - _tick["dog"] > 60 and ME == DBHOST:
         _tick["dog"] = now

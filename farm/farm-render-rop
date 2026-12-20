@@ -7,6 +7,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import farm_validate
 
 hip, rop, parm, val, f1, f2, step = sys.argv[1:8]
+import farm_guard
+if not farm_guard.display_ok():       # Karma/Qt abort (exit 134) when the machine's desktop session has gone away; say so instead of crashing
+    sys.exit("5: this machine's graphical session (DISPLAY=" + os.environ.get("DISPLAY", "") + ") is not reachable, so Karma cannot start here. Sign in on this machine's desktop, or leave it out of the job.")
 try:                                   # staged project: tell the farm this machine is reading it (blocks cleanup until the task ends)
     import farm_jobstore; farm_jobstore.hold_lease(hip)
 except Exception as _e:

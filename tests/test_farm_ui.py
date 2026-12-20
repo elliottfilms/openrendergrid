@@ -65,7 +65,7 @@ class SubmitTests(unittest.TestCase):
 
     def test_no_whitelist_when_everyone_has_it(self):
         ui.submit(dict(self.base))
-        self.assertNotIn("-prop", self.calls[-1])
+        self.assertFalse([a for a in self.calls[-1] if str(a).startswith("Whitelist=")])      # (resilience properties are always present; only the machine list matters here)
 
     def test_scene_must_be_in_home(self):
         self.assertIn("home", ui.submit(dict(self.base, scene="/etc/passwd"))["error"])

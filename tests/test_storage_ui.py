@@ -83,10 +83,12 @@ class Gate(unittest.TestCase):
         ui.ME = "masterpc"; made = []; real = os.makedirs; os.makedirs = lambda p, *a, **k: made.append(p); self.addCleanup(setattr, os, "makedirs", real)
         ui.allowed_path = lambda p: True; ui.STATE["workers"] = [{"name": "pcA", "live": True}]
         scene = os.path.join(self.t, "plain.hip"); open(scene, "w").write("s")
+        import farm_guard; farm_guard._cache.clear(); real_d = farm_guard.dead_display_machines; self.addCleanup(setattr, farm_guard, "dead_display_machines", real_d)
+        farm_guard.dead_display_machines = lambda hosts, **k: ["pcDead"]; ui.STATE["workers"] = [{"name": "pcA", "live": True}, {"name": "pcDead", "live": True}]
         r = ui.submit({"scene": scene, "rop": "/stage/r", "f1": 315, "f2": 2630, "frames": "315-320,400,410-412", "parm": "outputimage", "raw": "$HIP/x", "outDir": "/transfer/Render",
                        "nameTpl": "Return 2.$F4.exr", "hasFrame": True, "hfs": "hfs22.0.466"})
         self.assertNotIn("error", r, r); self.assertIn("/net/masterpc/transfer/Render", r["note"]); self.assertEqual(r["output"], "/net/masterpc/transfer/Render")
-        cmd = " ".join(self.calls[-1]); self.assertIn("/net/masterpc/transfer/Render/Return 2.$F4.exr", cmd); self.assertNotIn("'/transfer/Render", cmd); self.assertIn("315-320,400,410-412", cmd)
+        cmd = " ".join(self.calls[-1]); self.assertIn("/net/masterpc/transfer/Render/Return 2.$F4.exr", cmd); self.assertNotIn("'/transfer/Render", cmd); self.assertIn("315-320,400,410-412", cmd); self.assertIn("Left out 1 machine", r["note"]); self.assertIn("Whitelist=pcA", cmd); self.assertNotIn("pcDead", cmd.split("Whitelist=")[1].split()[0]); self.assertIn("FailureDetectionJobErrors=0", cmd); self.assertIn("FailureDetectionTaskErrors=25", cmd)   # one broken machine cannot fail the job
         self.assertEqual(made, ["/net/masterpc/transfer/Render"])
         self.assertIn("error", ui.submit({"scene": scene, "rop": "/stage/r", "f1": 1, "f2": 2, "frames": "1-5;rm -rf", "hfs": "hfs22.0.466"}))
 
