@@ -73,6 +73,23 @@ class Gate(unittest.TestCase):
         ui.storage_gate(self.scene); self.assertEqual(ui._SG.ctx["overrides"][0]["value"], "$HIP/tex/a.png")
         auto = ui._SG.ctx["overrides"]; self.assertEqual(ui.remap_file(auto) is not None, True)
 
+    def test_a_transfer_path_means_the_master_machines_disk_not_each_workers_own(self):
+        self.addCleanup(setattr, ui, "ME", ui.ME); ui.ME = "masterpc"
+        self.assertEqual(ui.shared_path("/transfer/Render"), "/net/masterpc/transfer/Render"); self.assertEqual(ui.shared_path("/transfer"), "/net/masterpc/transfer")
+        for same in ("/net/other/transfer/x", "/transferx/y", "/home/u/render", "/tmp/transfer/x"): self.assertEqual(ui.shared_path(same), same)
+
+    def test_submit_rewrites_a_transfer_output_folder_and_accepts_an_explicit_frame_list(self):
+        for n in ("ME", "allowed_path"): self.addCleanup(setattr, ui, n, getattr(ui, n))
+        ui.ME = "masterpc"; made = []; real = os.makedirs; os.makedirs = lambda p, *a, **k: made.append(p); self.addCleanup(setattr, os, "makedirs", real)
+        ui.allowed_path = lambda p: True; ui.STATE["workers"] = [{"name": "pcA", "live": True}]
+        scene = os.path.join(self.t, "plain.hip"); open(scene, "w").write("s")
+        r = ui.submit({"scene": scene, "rop": "/stage/r", "f1": 315, "f2": 2630, "frames": "315-320,400,410-412", "parm": "outputimage", "raw": "$HIP/x", "outDir": "/transfer/Render",
+                       "nameTpl": "Return 2.$F4.exr", "hasFrame": True, "hfs": "hfs22.0.466"})
+        self.assertNotIn("error", r, r); self.assertIn("/net/masterpc/transfer/Render", r["note"]); self.assertEqual(r["output"], "/net/masterpc/transfer/Render")
+        cmd = " ".join(self.calls[-1]); self.assertIn("/net/masterpc/transfer/Render/Return 2.$F4.exr", cmd); self.assertNotIn("'/transfer/Render", cmd); self.assertIn("315-320,400,410-412", cmd)
+        self.assertEqual(made, ["/net/masterpc/transfer/Render"])
+        self.assertIn("error", ui.submit({"scene": scene, "rop": "/stage/r", "f1": 1, "f2": 2, "frames": "1-5;rm -rf", "hfs": "hfs22.0.466"}))
+
     def test_per_render_overrides_are_validated_and_written_for_the_workers(self):
         path = ui.remap_file([{"node": "/stage/m/tex", "parm": "file", "value": "$HIP/tex/a.png"}])
         self.assertTrue(os.path.isfile(path)); self.addCleanup(os.remove, path); self.assertEqual(json.load(open(path))[0]["parm"], "file")

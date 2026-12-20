@@ -479,6 +479,14 @@ def submit_usd(p):
 
 
 # ------------------------------------------------------------------ submit
+def frame_list(p):
+    """An explicit Deadline frame list (e.g. '315-330,340,350-400') for re-rendering only what is missing; validated. None if not given."""
+    fl = (p.get("frames") or "").strip()
+    if not fl: return None
+    if not re.fullmatch(r"\d+(-\d+)?(x\d+)?(,\d+(-\d+)?(x\d+)?)*", fl): raise ValueError("frames must look like 315-330,340,350-400")
+    return fl
+
+
 def remap_file(items):
     """Write the per-render parameter overrides to a small file every worker can read (shared home). Validated; returns its path, None, or {error}."""
     if not items: return None
@@ -494,7 +502,10 @@ def remap_file(items):
 
 def submit(p):
     if p.get("kind") == "usd": return submit_usd(p)
-    sc, rop = p["scene"], p["rop"]
+    sc, rop = shared_path(p["scene"]), p["rop"]
+    shared_note = None
+    try: frame_list(p)
+    except ValueError as e: return {"error": str(e)}
     f1, f2, step, chunk = int(p["f1"]), int(p["f2"]), int(p.get("step", 1)), int(p.get("chunk", 1))
     pri, nice, hfs = int(p.get("priority", 50)), int(p.get("nice", 0)), p.get("hfs") or sorted(hfs_hosts(), reverse=True)[0]
     if not os.path.isfile(sc) or not allowed_path(sc): return {"error": "Scene must be a file in your home folder, on a connected drive or on a transfer drive."}
@@ -513,6 +524,8 @@ def submit(p):
     od = (p.get("outDir") or "").strip()
     if not od and getattr(_SG, "ctx", None) and p.get("parm") and p.get("raw"):      # staged project: write renders OUTSIDE the staged data, in the farm's out folder
         od = os.path.join(_SG.ctx["out_base"], time.strftime("%Y%m%d-%H%M%S"))
+    if od and shared_path(od) != od:
+        shared_note = f"{od} is a different disk on every machine, so frames go to {shared_path(od)}, the same disk seen from all of them."; od = shared_path(od)
     if od:
         if not (od.startswith("/") and allowed_path(od)): return {"error": "Output folder must be in your home folder, on a connected drive or on a transfer drive."}
         if not p.get("parm") or not p.get("raw"):
@@ -536,7 +549,7 @@ def submit(p):
         if p.get("extra"): parts.append(p["extra"])
         parts.append(shlex.quote(sc))
     args = ["-SubmitCommandLineJob", "-executable", "/bin/bash", "-arguments", '-c "%s"' % " ".join(parts),
-            "-frames", f"{f1}-{f2}" + (f"x{step}" if step > 1 else ""), "-chunksize", str(chunk), "-priority", str(pri), "-name", name]
+            "-frames", frame_list(p) or f"{f1}-{f2}" + (f"x{step}" if step > 1 else ""), "-chunksize", str(chunk), "-priority", str(pri), "-name", name]
     have = sorted(hfs_hosts().get(hfs, []))
     live = [w["name"] for w in STATE.get("workers", []) if w.get("live")]
     args += _wl(have, live)                      # machines that lack this Houdini (or cannot read a staged project) get no tasks
@@ -547,7 +560,7 @@ def submit(p):
     jid = m.group(1); out_note = (getattr(_SG, "ctx", None) or {}).get("out_note"); n_ov = len(p.get("remap") or auto or []); storage_attach(jid)
     meta = load_meta(); meta[jid] = {"scene": sc, "rop": rop, "f1": f1, "f2": f2, "step": step, "dir": p.get("dir"), "glob": p.get("glob"), "ts": time.time()}
     save_meta(meta)
-    return {"id": jid, **({"output": p["dir"]} if p.get("dir") else {}), **({"note": out_note} if out_note else {}), **({"overrides": n_ov} if n_ov else {})}
+    return {"id": jid, **({"output": p["dir"]} if p.get("dir") else {}), **({"note": out_note or shared_note} if (out_note or shared_note) else {}), **({"overrides": n_ov} if n_ov else {})}
 
 
 # ------------------------------------------------------------------ PDG / TOPs and staged pipelines (DAG)
@@ -712,6 +725,13 @@ def joblog(jid, index=-1, tail=300, errors=False):
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import farm_storage as STG, farm_projects as PRJ, farm_jobstore as JST
 _SG = threading.local()        # per-request: the staged project a scene belongs to and the workers allowed to render it
+
+
+def shared_path(path):
+    """/transfer is a DIFFERENT disk on every machine: a render written to /transfer/Render ends up scattered over the local drives of whichever machines
+    rendered it. /net/<this machine>/transfer is the same disk seen identically from every machine, so a /transfer path chosen on this machine becomes that."""
+    if isinstance(path, str) and (path == "/transfer" or path.startswith("/transfer/")): return f"/net/{ME}/transfer" + path[len("/transfer"):]
+    return path
 
 
 def allowed_path(path):
