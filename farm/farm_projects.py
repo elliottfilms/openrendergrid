@@ -209,18 +209,28 @@ def watchdog(st=None):
 
 
 # ------------------------------------------------------------------ 4. submission support
-def prepare_submit(pid, live_workers, st=None, probe=None):
-    """Storage accessibility is a prerequisite for scheduling: ask each worker whether it can actually read this project now."""
-    st = st or store(); rec = st.get(pid); probe = probe or S.probe_worker
+def prepare_submit(pid, live_workers, st=None, probe=None, out_host=None, probe_local=None):
+    """Storage accessibility is a prerequisite for scheduling: ask each worker whether it can read this project now AND write the output drive.
+    Rendered frames go to the master machine's transfer drive by default (setting 'output_host' in ~/.farm/storage.json, or out_host here)."""
+    st = st or store(); rec = st.get(pid); probe = probe or S.probe_worker; probe_local = probe_local or S.probe
     if rec["state"] not in ("staged", "completed", "queued", "rendering", "failed", "archived"):
         return {"error": f"The project is '{rec['state']}', not staged yet."}
-    base = rec["base"]; ok, excluded = [], {}
+    base = rec["base"]; out_root = S.output_base(out_host, base); note = None
+    if out_root != base:
+        pr = probe_local(out_root)                                    # creates <out drive>/.orgrid/<you>/ and proves we can write there
+        if not pr.get("ok"):
+            note = f"The output drive {out_root} could not be used ({pr.get('error')}); frames go next to the project instead."; out_root = base
+        else: out_free = pr.get("free_bytes")
+    if out_root == base: out_free = (probe_local(base) or {}).get("free_bytes")
+    ok, excluded = [], {}
     for w in live_workers:
         r = probe(w, base)
+        if r.get("ok") and out_root != base: r = probe(w, out_root) if r.get("ok") else r                       # the worker must also be able to WRITE the output drive
         if r.get("ok"): ok.append(w)
-        else: excluded[w] = r.get("error") or "cannot read the project"
-    if not ok: return {"error": "No worker can read the staged project right now: " + "; ".join(f"{w}: {e}" for w, e in excluded.items())}
-    return {"scene": os.path.join(rec["root"], rec["hip"]), "workers": ok, "excluded": excluded, "out_base": os.path.join(S.managed_root(base), "out", pid), "base": base}
+        else: excluded[w] = r.get("error") or "cannot read the project / write the output"
+    if not ok: return {"error": "No worker can read the staged project and write the output right now: " + "; ".join(f"{w}: {e}" for w, e in excluded.items())}
+    return {"scene": os.path.join(rec["root"], rec["hip"]), "workers": ok, "excluded": excluded, "out_base": os.path.join(S.managed_root(out_root), "out", pid),
+            "out_root": out_root, "out_free_bytes": out_free, "out_note": note, "base": base}
 
 
 def sync_jobs(jobs, st=None, lookup=None):

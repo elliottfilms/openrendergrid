@@ -33,6 +33,7 @@ class Gate(unittest.TestCase):
         ui.hfs_hosts = lambda: {"hfs22.0.466": ["pcA", "pcB", "pcC"]}
         self._pw = S.probe_worker; self.addCleanup(setattr, S, "probe_worker", self._pw); self._ps, self._pb = PR.STORAGE_DIR, PR.BASES
         S.probe_worker = lambda w, base, timeout=40: {"ok": w != "pcB", "error": "managed folder not visible from this machine"}
+        self._conf = S.conf; self.addCleanup(setattr, S, "conf", self._conf); S.conf = lambda: {**S.DEFAULT_CONF, "output_host": "staging"}      # tests never touch the real master drive
         ui.under_home = lambda p: p.startswith(self.t) or os.path.realpath(p).startswith(self.t)         # the temp tree stands in for "an approved place"
 
     def test_gate_restricts_workers_and_job_is_attached(self):

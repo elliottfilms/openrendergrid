@@ -33,3 +33,7 @@ Settings are in `~/.farm/update.json` (`repo`, `branch`, `check_hours`, `keep_ba
 Security note: updates are fetched over HTTPS from the configured repository and are **not signature-checked yet**; only point `repo` at a repository you trust.
 
 `~/.farm` is shared by all lab machines through the home folder, so one update updates every machine.
+
+## New machines and ssh trust
+Every lab PC shares your home folder, so `~/.ssh/known_hosts` is one file for all of them. When you sign in on a machine and open a terminal (the heartbeat starts from `~/.zshrc`), or click the app, **that machine adds its own ssh host keys to the file** (read from its own `/etc/ssh`; nothing is accepted from the network). The other machines can then ssh to it, which is what lets the farm start its worker, without the "are you sure?" question. If a machine is re-imaged and its key changes, only its own old entry is replaced. Writes are locked and atomic, so many machines can sign in at once.
+A machine joins the farm when you are signed in on it; its worker stops when you sign out.

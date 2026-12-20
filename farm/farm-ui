@@ -543,10 +543,10 @@ def submit(p):
     out = dl(*args)
     m = re.search(r"JobID=(\w+)", out)
     if not m: return {"error": out[-400:]}
-    jid = m.group(1); storage_attach(jid)
+    jid = m.group(1); out_note = (getattr(_SG, "ctx", None) or {}).get("out_note"); storage_attach(jid)
     meta = load_meta(); meta[jid] = {"scene": sc, "rop": rop, "f1": f1, "f2": f2, "step": step, "dir": p.get("dir"), "glob": p.get("glob"), "ts": time.time()}
     save_meta(meta)
-    return {"id": jid}
+    return {"id": jid, **({"output": p["dir"]} if p.get("dir") else {}), **({"note": out_note} if out_note else {})}
 
 
 # ------------------------------------------------------------------ PDG / TOPs and staged pipelines (DAG)
@@ -731,7 +731,7 @@ def storage_gate(scene):
     try: sg = PRJ.prepare_submit(pid, live_names() or [ME])
     except JST.StoreError as e: return {"error": str(e)}
     if "error" in sg: return sg
-    _SG.ctx = {"workers": sg["workers"], "pid": pid, "excluded": sg["excluded"], "out_base": sg["out_base"]}
+    _SG.ctx = {"workers": sg["workers"], "pid": pid, "excluded": sg["excluded"], "out_base": sg["out_base"], "out_root": sg["out_root"], "out_note": sg.get("out_note")}
     return None
 
 

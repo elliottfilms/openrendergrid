@@ -4,6 +4,8 @@ H=$(hostname -s); D=$HOME/.farm; F=$D/hosts/$H; P=$D/run/$H.pid
 # the pid file lives in the shared home, so after a reboot its pid may belong to an unrelated process: check it really is a heartbeat
 if [ -f "$P" ] && tr '\0' ' ' < /proc/$(cat $P)/cmdline 2>/dev/null | grep -q farm-heartbeat; then exit 0; fi
 echo $$ > "$P"
+# vouch for this machine's own ssh identity in the shared known_hosts (read locally from /etc/ssh; nothing is accepted from the network)
+python3 "$D/bin/farm_trust.py" >/dev/null 2>&1 || true
 trap 'rm -f "$F" "$P"' EXIT
 while true; do
   st=$(loginctl show-user "$USER" -p State --value 2>/dev/null)

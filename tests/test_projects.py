@@ -31,6 +31,7 @@ class Flow(unittest.TestCase):
         S.home_quota = lambda home=None: (50 * 2**30, 100 * 2**30)
         PR.P.service_active = lambda unit: False
         self.started = []; PR.P.run_service = lambda unit, cmd, log_path=None: self.started.append((unit, cmd)) or "mock"
+        self._conf = S.conf; self.addCleanup(setattr, S, "conf", self._conf); S.conf = lambda: {**S.DEFAULT_CONF, "output_host": "staging"}      # tests never touch the real master drive
         T.DEFAULTS.update(chunk_size=1 * MiB, threshold=3 * MiB)
 
     def analyze(self):
@@ -122,6 +123,35 @@ class Flow(unittest.TestCase):
         r = PR.prepare_submit(pid, ["good1", "bad", "good2"], probe=probe)
         self.assertEqual(r["workers"], ["good1", "good2"]); self.assertIn("bad", r["excluded"]); self.assertTrue(r["scene"].endswith("/city.hip"))
         self.assertIn("error", PR.prepare_submit(pid, ["bad"], probe=probe))
+
+    def test_frames_go_to_the_master_machines_transfer_drive_by_default(self):
+        pid = self.stage(); PR.stage_run(pid); master_drive = os.path.join(self.t, "master-transfer"); os.makedirs(master_drive)
+        real = S.output_base; S.output_base = lambda choice, staging, master=None: master_drive if (choice or "master") == "master" else real(choice, staging, master)
+        self.addCleanup(setattr, S, "output_base", real)
+        seen = []
+        probe = lambda w, base: (seen.append((w, base)), {"ok": True})[1]
+        r = PR.prepare_submit(pid, ["w1", "w2"], probe=probe, out_host="master")
+        self.assertTrue(r["out_base"].startswith(master_drive), r["out_base"]); self.assertEqual(r["out_root"], master_drive); self.assertIsNone(r["out_note"])
+        self.assertTrue(os.path.isdir(S.managed_root(master_drive)))                                       # the farm folder was created and proved writable there
+        self.assertIn(("w1", master_drive), seen); self.assertIn(("w2", PR.store().get(pid)["base"]), seen)  # every worker was asked about BOTH drives
+        self.assertGreater(r["out_free_bytes"], 0)
+        self.assertEqual(PR.prepare_submit(pid, ["w1"], probe=probe, out_host="staging")["out_root"], PR.store().get(pid)["base"])
+
+    def test_workers_that_cannot_write_the_output_drive_are_excluded(self):
+        pid = self.stage(); PR.stage_run(pid); drive = os.path.join(self.t, "master-transfer"); os.makedirs(drive)
+        real = S.output_base; S.output_base = lambda choice, staging, master=None: drive; self.addCleanup(setattr, S, "output_base", real)
+        probe = lambda w, base: {"ok": not (w == "w2" and base == drive), "error": "cannot write there"}
+        r = PR.prepare_submit(pid, ["w1", "w2"], probe=probe, out_host="master"); self.assertEqual(r["workers"], ["w1"]); self.assertIn("w2", r["excluded"])
+
+    def test_unusable_output_drive_falls_back_next_to_the_project_and_says_so(self):
+        pid = self.stage(); PR.stage_run(pid); real = S.output_base; S.output_base = lambda choice, staging, master=None: os.path.join(self.t, "not-mounted"); self.addCleanup(setattr, S, "output_base", real)
+        r = PR.prepare_submit(pid, ["w1"], probe=lambda w, b: {"ok": True}, out_host="master")
+        self.assertEqual(r["out_root"], PR.store().get(pid)["base"]); self.assertIn("could not be used", r["out_note"])
+
+    def test_output_location_choices(self):
+        self.assertEqual(S.output_base("staging", "/net/a/transfer"), "/net/a/transfer"); self.assertEqual(S.output_base("master", "/net/a/transfer", master="pcM"), "/net/pcM/transfer")
+        self.assertEqual(S.output_base("pcX", "/net/a/transfer"), "/net/pcX/transfer")
+        with self.assertRaises(ValueError): S.output_base("bad name;rm", "/net/a/transfer")
 
     def test_unstaged_project_cannot_be_submitted(self):
         pid = self.stage(); self.assertIn("not staged", PR.prepare_submit(pid, ["w"], probe=lambda w, b: {"ok": True})["error"])

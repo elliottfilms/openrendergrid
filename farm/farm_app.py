@@ -103,6 +103,10 @@ def start_farm():
 
 
 def cmd_launch(a):
+    try:
+        import farm_trust; farm_trust.trust_self()          # this machine vouches for itself, so the others can ssh to it without a question
+    except Exception as e:
+        log(f"(ssh self-trust skipped: {e})")
     upd = None
     if U.check_due():                                    # at most once a day, in the background, never blocks the launch
         upd = threading.Thread(target=lambda: U.check(), daemon=True); upd.start()

@@ -56,6 +56,11 @@ Never deleted: anything while a render is queued/rendering, or while a worker ho
 | Project shows *unreachable* | the machine holding it is off; it returns when that machine does |
 | A file you did not expect is missing from the staged folder | other students can modify `/transfer`; press **Verify** to re-check and repair from the source |
 
+## Where rendered frames go
+By default to the **master machine's** transfer drive: the machine running the farm (the one named in `~/.farm/dbhost`, normally the one you sit at): `/net/<master>/transfer/.orgrid/<you>/out/<project>/<date-time>/` (on the master itself the same folder is `/transfer/.orgrid/<you>/out/…`). Not in your home folder, not on your external drive (the farm only reads that), and not mixed into the staged project, so removing the project never removes renders.
+Before a job is accepted the farm creates its folder on that drive, proves it can write there, and asks every worker whether it can read the project **and** write the output; workers that cannot are left out and named. If the master's drive cannot be used, frames go next to the project instead and the dashboard says so. The submit answer and the dashboard toast show the exact folder.
+Change it in `~/.farm/storage.json`: `"output_host": "master"` (default), `"staging"` (next to the project), or a machine name. Frames are large; check free space on that drive (the dashboard shows it when you stage; a 2,316-frame EXR run can need several hundred GB).
+
 ## Irreplaceable originals: safe mode
 Tick **Safe mode** (CLI: `farm storage analyze --no-inspect`) and the farm only *looks* at the folder (sizes and file list) and never opens the scene on the original drive. Everything it writes goes to the staging drive; after the copy is verified, Houdini inspects the **copy** and the dependency report is attached to the project. Before and after, compare a listing of the original (`find … -printf '%P\t%s\t%T@\n' | sort | sha256sum`) to see that nothing changed.
 

@@ -419,7 +419,7 @@ async function submitJob(){const e=$('#submitErr');e.textContent='';
   const res=await api('/api/submit',{scene:$('#fScene').value.trim(),rop:r.path,f1:+$('#fF1').value,f2:+$('#fF2').value,step:+$('#fStep').value||1,chunk:+$('#fChunk').value||1,
     name:$('#fName').value.trim(),hfs:$('#fHfs').value,priority:+$('#fPri').value,nice:$('#fNice').checked?10:0,renderLicense:$('#fLic').checked,suspended:$('#fSusp').checked,dir:r.dir,glob:r.glob,outDir:od,nameTpl:($('#fOutName').value||'').trim(),hasFrame:r.hasFrame,parm:r.parm,raw:r.raw,out:r.out});
   b.disabled=false;b.textContent='Submit';
-  if(res.error){e.textContent=res.error;return}closeSheets();toast('Sent to the farm');}
+  if(res.error){e.textContent=res.error;return}closeSheets();toast(res.note?res.note:(res.output?'Sent. Frames go to '+res.output:'Sent to the farm'));}
 
 /* ---------- Project Storage & Submission ---------- */
 const GB=n=>n==null?'?':n>=1099511627776?(n/1099511627776).toFixed(2)+' TB':n>=1073741824?(n/1073741824).toFixed(1)+' GB':n>=1048576?(n/1048576).toFixed(0)+' MB':(n/1024).toFixed(0)+' KB';

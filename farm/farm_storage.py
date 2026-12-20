@@ -12,7 +12,7 @@ MANAGED = ".orgrid"
 MARKER = ".orgrid-managed"
 NFS_ROOT = "/net"                 # the university's autofs map: /net/<host>/transfer is host's /transfer on every machine, host included
 LOCAL_TRANSFER = "/transfer"
-DEFAULT_CONF = {"home_max_fraction": 0.25, "margin": 0.10, "probe_mib": 16, "output_headroom_fraction": 0.05, "min_free_gib": 2}
+DEFAULT_CONF = {"output_host": "master", "home_max_fraction": 0.25, "margin": 0.10, "probe_mib": 16, "output_headroom_fraction": 0.05, "min_free_gib": 2}
 
 
 def user():
@@ -67,6 +67,23 @@ def _is_transfer_base(base):
 
 def _is_transfer(rp):
     return rp == LOCAL_TRANSFER or rp.startswith(LOCAL_TRANSFER + "/") or bool(re.match(r"^/net/[\w.-]+/transfer(/|$)", rp))
+
+
+# ------------------------------------------------------------------ where rendered frames go
+def master_host():
+    """The machine running the farm (the shared ~/.farm/dbhost): the one you are using as the control machine."""
+    try: return open(os.path.expanduser("~/.farm/dbhost")).read().strip() or socket.gethostname().split(".")[0]
+    except OSError: return socket.gethostname().split(".")[0]
+
+
+def output_base(choice, staging_base, master=None):
+    """Which drive receives rendered frames. 'master' (default) = the farm host's transfer drive; 'staging' = next to the project;
+    anything else is taken as a machine name. The path is /net/<machine>/transfer, identical on every machine (including that machine)."""
+    choice = choice or conf().get("output_host", "master")
+    if choice == "staging": return staging_base
+    host = (master or master_host()) if choice == "master" else choice
+    if not re.fullmatch(r"[\w.-]+", host): raise ValueError(f"bad machine name: {host!r}")
+    return f"{NFS_ROOT}/{host}/transfer"
 
 
 # ------------------------------------------------------------------ discovery

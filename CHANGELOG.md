@@ -3,6 +3,8 @@
 - **Project Storage & Submission** (dashboard section + `farm storage`): large Houdini projects can be rendered without copying them into the home folder. Dependency inspection through Houdini's own API, storage probing (including each worker's own mount-namespace view), recommendation with reasons, resumable chunked hash-verified transfer engine, persistent project records and state machine, lease-based reference tracking, strictly scoped cleanup, scheduling restricted to workers that can read the project.
 - Workers are started with `--propagation slave` so university `/net/<host>/transfer` automounts are visible to tasks (without it, tasks saw an empty `/net`).
 - Scenes may now live on connected drives and transfer drives as well as in home (`under_home` replaced by an approved-places check; links are still resolved first).
+- New machines trust themselves: on login each machine adds its own ssh host keys to the shared known_hosts (`farm_trust.py`), so the farm can reach it with no prompt and nothing accepted from the network.
+- Rendered frames go to the master machine's transfer drive by default (`output_host` in `storage.json`); workers must be able to write there as well as read the project.
 - Safe mode for irreplaceable originals (never opens the scene on the original drive; inspects the staged copy), and reviewed per-render parameter overrides (`farm_remap.py`) for files a worker cannot see.
 - Fixes found while testing: dependency scan of a folder reference to `$HOME` no longer walks the whole home; verify is allowed from every state that offers the button.
 ## 0.2.0 – unreleased
