@@ -1,5 +1,6 @@
 # Changelog
 ## 0.3.0 – unreleased
+- Lock screen always has an on-screen Unlock button: asks for the PIN if one is set, otherwise it must be held for 2 seconds. You can no longer be locked out at the machine itself.
 - **Project Storage & Submission** (dashboard section + `farm storage`): large Houdini projects can be rendered without copying them into the home folder. Dependency inspection through Houdini's own API, storage probing (including each worker's own mount-namespace view), recommendation with reasons, resumable chunked hash-verified transfer engine, persistent project records and state machine, lease-based reference tracking, strictly scoped cleanup, scheduling restricted to workers that can read the project.
 - Workers are started with `--propagation slave` so university `/net/<host>/transfer` automounts are visible to tasks (without it, tasks saw an empty `/net`).
 - Scenes may now live on connected drives and transfer drives as well as in home (`under_home` replaced by an approved-places check; links are still resolved first).

@@ -152,6 +152,6 @@ class JobsAndTops(unittest.TestCase):
 
     def test_lock_overlay_hardening_present(self):
         src = open(os.path.join(BIN, "farm_lock_qt.py")).read()
-        for needle in ("def closeEvent", "X11BypassWindowManagerHint", "grabKeyboard", "self.covers", "setVisible(has_pin())"):
+        for needle in ("def closeEvent", "X11BypassWindowManagerHint", "grabKeyboard", "self.covers", "def hold_done", "Hold to unlock"):   # the on-screen exit must always exist (held 2 s when no PIN)
             self.assertIn(needle, src)
         self.assertIn("bin/farm-lock\" start", open(os.path.join(BIN, "farm-heartbeat")).read())

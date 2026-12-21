@@ -8,7 +8,7 @@ sits down and disturbs a render. Real access control stays with the operating sy
   - Unlock: dashboard / `farm-lock unlock`, or the on-screen Unlock button (asks for the PIN if one is set).
   - Bypass hardening (X11): one cover window per monitor, the window manager is bypassed (no Alt+Tab / Super / minimise / move),
     the keyboard is grabbed while locked, Alt+F4 / Esc / close are ignored, a watchdog (farm-heartbeat) restarts the overlay if it is killed,
-    and without a PIN the on-screen Unlock button is hidden (unlock from the dashboard / `farm-lock unlock`).
+    and without a PIN the on-screen button must be held for 2 s (so a stray click cannot unlock, but you can never be locked out at the machine).
   - Safety: the grab is dropped the moment the flag disappears, the PIN prompt, or MAX_HOURS expiry; Ctrl+Alt+F-keys (VT switch) always work.
 """
 import os, sys, json, time, socket, hashlib
@@ -80,10 +80,12 @@ class Lock(QtWidgets.QWidget):
         t = QtWidgets.QLabel("WORKLOAD SPLIT"); t.setStyleSheet(f"color:{DIM};font-weight:bold;margin-top:18px"); b.addWidget(t)
         self.split = Split(); b.addWidget(self.split)
         self.legend = QtWidgets.QLabel(""); self.legend.setStyleSheet(f"color:{FG};font-size:14pt"); b.addWidget(self.legend)
-        self.btn = QtWidgets.QPushButton("Unlock"); self.btn.setFixedWidth(160); self.btn.setFocusPolicy(QtCore.Qt.NoFocus); self.btn.clicked.connect(self.ask_unlock)
+        self.btn = QtWidgets.QPushButton("Unlock"); self.btn.setFixedWidth(200); self.btn.setFocusPolicy(QtCore.Qt.NoFocus); self.btn.clicked.connect(self.ask_unlock)
+        self.hold = QtCore.QTimer(self); self.hold.setSingleShot(True); self.hold.timeout.connect(self.hold_done)   # no PIN: the button must be HELD, so a stray click never unlocks
+        self.btn.pressed.connect(lambda: None if has_pin() or time.time() - self.t0 < 3 else self.hold.start(2000)); self.btn.released.connect(self.hold.stop)
         self.btn.setStyleSheet(f"QPushButton{{background:{CARD};color:{FG};border:1px solid #333;border-radius:10px;padding:10px;font-size:14pt}}QPushButton:hover{{background:#26262c}}")
         b.addSpacing(24); b.addWidget(self.btn, alignment=QtCore.Qt.AlignHCenter)
-        self.hint = QtWidgets.QLabel("Unlock from the farm dashboard"); self.hint.setStyleSheet(f"color:{DIM};font-size:12pt"); self.hint.setAlignment(QtCore.Qt.AlignHCenter); b.addWidget(self.hint)
+        self.hint = QtWidgets.QLabel("Hold the button for 2 seconds, or unlock from the farm dashboard"); self.hint.setStyleSheet(f"color:{DIM};font-size:12pt"); self.hint.setAlignment(QtCore.Qt.AlignHCenter); b.addWidget(self.hint)
         # --- identify page
         ident = QtWidgets.QWidget(); ident.setStyleSheet(f"background:{BLUE};"); self.stack.addWidget(ident)
         iv = QtWidgets.QVBoxLayout(ident); iv.setAlignment(QtCore.Qt.AlignCenter)
@@ -96,12 +98,15 @@ class Lock(QtWidgets.QWidget):
 
     def ask_unlock(self):
         if time.time() - self.t0 < 3: return          # ignore stray clicks/keys right after the lock appears
-        if not has_pin(): return self.quit_lock()
+        if not has_pin(): return                       # without a PIN the button is press-and-hold (hold_done)
         self.releaseKeyboard(); self.asking = True      # the PIN box needs the keyboard
         try: text, ok = QtWidgets.QInputDialog.getText(self, "Unlock", "PIN:", QtWidgets.QLineEdit.Password)
         finally: self.asking = False
         if ok and pin_ok(text): self.quit_lock()
         elif ok: self.lbl["lock"].setText("Wrong PIN")
+
+    def hold_done(self):
+        if not has_pin(): self.quit_lock("held unlock button")
 
     def quit_lock(self, why="unlock"):
         print(f"lock closing: {why} after {time.time() - self.t0:.0f}s", flush=True)
@@ -123,7 +128,7 @@ class Lock(QtWidgets.QWidget):
                 elif c.get("mode") in ("live", "stop"): self.flash_until = 0
         except Exception: pass
         self.stack.setCurrentIndex(1 if time.time() < self.flash_until else 0)
-        self.btn.setVisible(has_pin()); self.hint.setVisible(not has_pin())
+        self.btn.setVisible(True); self.btn.setText("Unlock" if has_pin() else "Hold to unlock"); self.hint.setVisible(not has_pin())
         self.guard()
         self.lbl["lock"].setText("LOCKED  -  this machine is rendering for you" if self.lbl["lock"].text() != "Wrong PIN" else "Wrong PIN")
         self.lbl["name"].setText(ME)
